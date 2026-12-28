@@ -107,6 +107,7 @@ def test_stop_while_waiting_then_continue(tmp_path):
         while not e.runs[sid].pending: await asyncio.sleep(.02)
         t = e.runs[sid].task; e.stop(sid); await t
         assert e.state(sid) == "idle" and not (tmp_path / "x").exists()
+        end = e.store.events(sid)[-1]; assert end["status"] == "stopped" and end["steps"] == 1
         ev, _ = await turn(e, sid, "继续了")
         assert not [x for x in ev if x["type"] == "error"]
         msgs = fake_llm.requests[-1]["messages"]
@@ -162,7 +163,7 @@ def test_mcp(tmp_path):
 def test_model_down(tmp_path):
     async def go(e, sid):
         ev, _ = await turn(e, sid, "x")
-        assert any(x["type"] == "error" for x in ev) and e.state(sid) == "idle"
+        assert ev[-1]["status"] == "error" and any(x["type"] == "error" for x in ev) and e.state(sid) == "idle"
     run(go, tmp_path, models=[{"id": "local", "name": "坏", "model": "openai/x", "api_base": "http://127.0.0.1:9/v1", "options": {"num_retries": 0}}])
 
 
@@ -212,6 +213,50 @@ def test_diagnose(monkeypatch):
     assert "找不到" in go("http://nope.invalid:1")
     monkeypatch.setattr(sys, "platform", "darwin")
     assert "本地网络" in go("http://nope-nope.local:11434")
+
+
+def test_read_documents(tmp_path):
+    import openpyxl, xlwt, docx, datetime as dt
+    from reportlab.pdfgen import canvas
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = "空"; ws = wb.create_sheet("服务"); ws.append(["名称", "日期", "金额"]); ws.append(["电话", dt.datetime(2026, 1, 2), 3.0]); wb.save(tmp_path / "a.xlsx")
+    wb = xlwt.Workbook(); ws = wb.add_sheet("S1"); ws.write(0, 0, "旧格式"); ws.write(1, 0, 1.5); wb.save(str(tmp_path / "b.xls"))
+    (tmp_path / "c.xls").write_text("<html><table><tr><td>网页</td><td>表格</td></tr></table></html>")
+    (tmp_path / "d.xls").write_bytes("甲\t乙\n1\t2\n".encode("gb18030"))
+    d = docx.Document(); d.add_heading("标题", 1); d.add_paragraph("正文"); d.add_table(1, 2).rows[0].cells[0].text = "格子"; d.save(str(tmp_path / "e.docx"))
+    c = canvas.Canvas(str(tmp_path / "f.pdf")); c.drawString(50, 700, "Hello PDF"); c.save()
+    c = canvas.Canvas(str(tmp_path / "g.pdf")); c.rect(1, 1, 5, 5); c.save()
+    (tmp_path / "h.xls").write_bytes(b"\xd0\xcf\x11\xe0junk")
+    async def go(e, sid):
+        ev, asked = await turn(e, sid, *[call("read_file", path=p) for p in ("a.xlsx", "b.xls", "c.xls", "d.xls", "e.docx", "f.pdf", "g.pdf", "h.xls")], call("read_file", path="a.xlsx", sheet="没有"), "完")
+        r = results(ev); assert not asked
+        assert "2\t电话\t2026-01-02\t3" in r[0] and "旧格式" in r[1] and "1.5" in r[1] and "网页\t表格" in r[2] and "甲\t乙" in r[3]
+        assert "# 标题" in r[4] and "格子" in r[4] and "Hello PDF" in r[5] and "扫描件" in r[6] and [x["ok"] for x in ev if x["type"] == "tool_done"][7] is False and "服务" in r[8]
+    run(go, tmp_path)
+
+
+def test_big_sheet_is_paged(tmp_path):
+    import openpyxl
+    wb = openpyxl.Workbook(write_only=True); ws = wb.create_sheet("S")
+    for i in range(300): ws.append([f"服务{i}", "x" * 200])
+    wb.save(tmp_path / "a.xlsx")
+    read = tools.file_tools(tools.Roots(tmp_path), None, 5000)[1]
+    a = asyncio.run(read("a.xlsx")); n = a["content"].count("\n") + 1
+    assert n < 40 and len(a["content"]) < 5400 and f"第 {n + 1} 行" in a["note"]
+    assert asyncio.run(read("a.xlsx", start_line=n + 1))["content"].startswith(f"{n + 1}\t服务{n}\t")
+
+
+def test_scratch(tmp_path):
+    async def go(e, sid):
+        ev, asked = await turn(e, sid, call("write_file", path=".tmp/a.py", content="print(1)"), call("run_command", command="$DATA_PYTHON .tmp/a.py && $DATA_PYTHON -c 'import pandas, xlrd'"), "完", choices=[("session",)])
+        assert asked == 1 and results(ev)[1] == "1\n" and not [x for x in ev if x["type"] == "change"]        # 写临时文件不问、不算改动
+        assert next(x for x in ev if x["type"] == "approval")["detail"]["scripts"][0]["content"] == "print(1)"
+        assert (tmp_path / ".tmp/.gitignore").read_text() == tools.MARK
+        cmd = "$DATA_PYTHON .tmp/a.py"
+        _, asked = await turn(e, sid, call("run_command", command=cmd), call("run_command", command=cmd), call("write_file", path=".tmp/a.py", content="print(2)"), call("run_command", command=cmd), "完", choices=[("session",), ("deny",)])
+        assert asked == 2                                                       # 脚本内容变了，要重新确认
+        _, asked = await turn(e, sid, call("write_file", path=".tmp/../b.py", content="1"), call("write_file", path=".tmp/.env", content="1"), call("write_file", path="c.py", content="1"), "完", choices=[("deny",), ("deny",), ("scratch",)])
+        assert asked == 3 and not (tmp_path / "c.py").exists() and (tmp_path / ".tmp/c.py").exists() and not (tmp_path / "b.py").exists()
+    run(go, tmp_path)
 
 
 def test_mounted_folders(tmp_path):
@@ -328,6 +373,8 @@ def test_http_guard():
         assert get("index").json()["paths"] == ["a.md", "b.bin", "esc", "p.svg", "sub/", "sub/deep.txt"]
         assert get("search", q="A MD").json()["files"] == ["a.md"]
         assert "sandbox" in get("raw", path="p.svg").headers["content-security-policy"] and get("raw", path="a.md").status_code == 400
+        assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 400
+        tools.Roots(d).prepare_scratch(); assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 200 and not (d / ".tmp").exists()
         loose = c.post("/api/sessions", json={"workspace": str(d)}).json()
         p = c.post("/api/projects", json={"name": "P", "workspace": str(d)}).json()
         assert next(x for x in c.get("/api/sessions").json() if x["id"] == loose["id"])["project"] == p["id"]

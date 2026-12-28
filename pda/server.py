@@ -1,5 +1,5 @@
 """本机 HTTP 接口。只监听 127.0.0.1，且每次启动换一个随机口令。"""
-import asyncio, json, re, secrets
+import asyncio, json, re, secrets, shutil
 from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from . import config, discover, files
+from . import config, discover, files, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -87,7 +87,7 @@ class Message(BaseModel):
 
 
 class Decision(BaseModel):
-    choice: Literal["once", "session", "deny"]
+    choice: Literal["once", "session", "scratch", "deny"]
     reason: str = ""
 
 
@@ -343,7 +343,7 @@ def create_app(token: str) -> FastAPI:
             try:
                 for d in e().store.events(sid, after):
                     yield out(d)
-                yield out({"type": "state", "state": e().state(sid), "pending": list(e().runs[sid].pending) if sid in e().runs else []})
+                yield out({**e().status(sid), "pending": list(e().runs[sid].pending) if sid in e().runs else []})
                 while True:
                     try:
                         yield out(await asyncio.wait_for(q.get(), 15))
@@ -382,6 +382,16 @@ def create_app(token: str) -> FastAPI:
     @app.get("/api/fs/read")
     def fs_read(root: str, path: str):
         return fs(files.read, root, path)
+
+    @app.post("/api/fs/clear-scratch")
+    def clear_scratch(b: Text):
+        """清空某个文件夹里由 PDA 建的 .tmp。不是 PDA 建的不动。"""
+        d = fs(files.locate, b.text) / tools.SCRATCH
+        mark = d / ".gitignore"
+        if d.is_symlink() or not mark.is_file() or mark.read_text("utf-8") != tools.MARK:
+            raise HTTPException(400, "这个 .tmp 不是 PDA 建的，没有动它")
+        shutil.rmtree(d)
+        return {"ok": True}
 
     @app.get("/api/fs/raw")
     def fs_raw(root: str, path: str):

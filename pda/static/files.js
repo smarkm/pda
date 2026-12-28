@@ -12,7 +12,7 @@
   function toggle() { if (panel.hidden) show(); else { panel.hidden = true; panel.classList.remove('max'); remember(); } }
   function select(tab) {
     active = tab; drawTabs(); $('#pfiles').hidden = tab !== 'files'; $('#pchanges').hidden = tab !== 'changes'; doc.hidden = typeof tab === 'string';
-    if (tab === 'files') drawTree(); else if (typeof tab !== 'string') drawDoc(tab);
+    paintPick(); if (tab === 'files') drawTree(); else if (typeof tab !== 'string') drawDoc(tab);
   }
   function drawTabs() {
     const n = window.pda.changeCount();
@@ -32,6 +32,33 @@
   const act = (icon, label, f) => { const b = el('button', 'ghost act', icon); b.title = label; b.setAttribute('aria-label', label); b.onclick = e => { e.stopPropagation(); f(); }; return b; };
   const actions = (root, path) => { const s = el('span', 'acts'); s.append(act('@', '引用到对话', () => quote(root, path))); if (desk) s.append(act('↗', '在访达中显示', () => desk.reveal(abs(root, path)))); return s; };
 
+  // ---- 多选 ----
+  const picked = new Map(); let picking = false, anchor = null;      // 键 → {root, path, dir}
+  const shown = () => [...tree.querySelectorAll('.frow[data-key]')].filter(r => r.offsetParent);
+  function paintPick() {
+    tree.classList.toggle('picking', picking); $('#selbar').hidden = !picking || active !== 'files'; $('#pselect').hidden = !desk || picking;
+    for (const r of tree.querySelectorAll('.frow[data-key]')) { const on = picked.has(r.dataset.key); r.classList.toggle('sel', on); const c = r.querySelector('.pick'); if (c) c.checked = on; }
+    $('#selnum').textContent = picked.size ? `已选 ${picked.size} 个` : '点文件来选，Shift 连选'; for (const b of ['#selref', '#seldel']) $(b).disabled = !picked.size;
+  }
+  function setPicking(on) { picking = on; if (!on) { picked.clear(); anchor = null; } paintPick(); }
+  function pick(r, range) {
+    const rows = shown(), i = rows.indexOf(r), from = range && anchor ? rows.findIndex(x => x.dataset.key === anchor) : -1, put = x => picked.set(x.dataset.key, x.item);
+    if (from >= 0) rows.slice(Math.min(i, from), Math.max(i, from) + 1).forEach(put); else { picked.has(r.dataset.key) ? picked.delete(r.dataset.key) : put(r); anchor = r.dataset.key; }
+    paintPick();
+  }
+  // 选了文件夹又选了里面的文件，只留文件夹
+  const chosen = () => { const all = [...picked.values()]; return all.filter(x => !all.some(y => y !== x && y.dir && y.root === x.root && x.path.startsWith(y.path + '/'))); };
+  async function removePicked() {
+    const list = chosen(); if (!list.length) return;
+    const names = list.slice(0, 12).map(x => '· ' + x.path + (x.dir ? '/（整个文件夹）' : '')).join('\n');
+    if (!confirm(`把这 ${list.length} 项移到废纸篓？\n\n${names}${list.length > 12 ? `\n……还有 ${list.length - 12} 项` : ''}`)) return;
+    const failed = await desk.trash(list.map(x => abs(x.root, x.path))), bad = new Set(failed.map(f => f.path));
+    const gone = list.filter(x => !bad.has(abs(x.root, x.path)));
+    for (let i = docs.length; i--;) if (gone.some(x => x.root === docs[i].root && (docs[i].path === x.path || docs[i].path.startsWith(x.path + '/')))) docs.splice(i, 1);
+    setPicking(false); $('#fq').value = ''; drawTabs(); window.mention?.stale(); drawTree();
+    toast(failed.length ? `${failed.length} 项没删掉：${failed[0].error}` : `已把 ${gone.length} 项移到废纸篓`);
+  }
+
   async function fill(box, root, path) {
     try {
       const d = await api('GET', '/fs/list?' + q({ root, path }));
@@ -42,7 +69,15 @@
   }
   function row(root, path, name, dir) {
     const w = el('div'), r = el('div', 'frow'), b = el('button', 'fname'), key = root + '\0' + path;
-    b.append(el('span', 'tw', dir ? '›' : ''), el('span', 'fl', name)); b.title = path; r.append(b, actions(root, path)); w.append(r);
+    b.append(el('span', 'tw', dir ? '›' : ''), el('span', 'fl', name)); b.title = path; const acts = actions(root, path);
+    if (path === '.tmp') { w.className = 'scratch'; b.title = '助手的临时脚本和中间数据，不会进 git'; acts.append(act('清空', '清空临时文件', guard(async () => { if (!confirm('清空 .tmp 里的临时文件？')) return; await api('POST', '/fs/clear-scratch', { text: root }); drawTree(); }))); }
+    if (desk) {
+      const c = el('input', 'pick'); c.type = 'checkbox'; c.setAttribute('aria-label', '选择 ' + name); c.onclick = e => { e.stopPropagation(); pick(r, e.shiftKey); }; r.append(c);
+      r.dataset.key = key; r.item = { root, path, dir }; if (picked.has(key)) { r.classList.add('sel'); c.checked = true; }
+      // ⌘ 点击直接进入多选；多选时点文件是选中，点文件夹前的箭头仍是展开
+      r.addEventListener('click', e => { if (!(picking || e.metaKey) || e.target === c || e.target.closest('.acts') || (dir && e.target.classList.contains('tw'))) return; e.preventDefault(); e.stopPropagation(); if (!picking) { picking = true; } pick(r, e.shiftKey); }, true);
+    }
+    r.append(b, acts); w.append(r);
     if (!dir) { b.onclick = () => openDoc(root, path); return w; }
     const kids = el('div', 'kids'); w.append(kids);
     const set = on => { b.setAttribute('aria-expanded', on); kids.hidden = !on; if (on) { openDirs.add(key); fill(kids, root, path); } else openDirs.delete(key); };
@@ -84,12 +119,26 @@
     try {
       const f = await api('GET', '/fs/read?' + q({ root: d.root, path: d.path })); if (active !== d) return;
       if (f.kind === 'image') { const i = el('img'); i.alt = d.path; i.src = '/api/fs/raw?' + q({ root: d.root, path: d.path, v: f.version }); body.append(i); }
+      else if (f.kind === 'sheets') body.append(sheetView(d, f.sheets));
+      else if (f.kind === 'doc') { const n = el('div', 'ai'); if (/\.docx$/i.test(d.path)) n.innerHTML = md(f.content); else n.append(el('pre', 'plain', f.content)); body.append(n); }
       else if (f.kind === 'text' && isMd && !d.source) { const n = el('div', 'ai'); n.innerHTML = md(f.content); body.append(n); }
       else if (f.kind === 'text') {
         const w = el('div', 'code'), n = f.content.replace(/\n$/, '').split('\n').length; w.append(el('pre', 'ln', Array.from({ length: n }, (_, i) => i + 1).join('\n')), el('pre', '', f.content || ' ')); body.append(w);
       } else body.append(el('p', 'note', f.kind === 'large' ? `文件太大（${(f.size / 1e6).toFixed(1)} MB），不在这里显示。` : '这种文件不能在这里预览。'));
     } catch (e) { if (active !== d) return; body.append(el('p', 'msg bad', e.message)); }
     doc.replaceChildren(bar, body); doc.shown = d; body.scrollTop = top || 0;
+  }
+
+  function sheetView(d, sheets) {
+    const w = el('div'), tabs = el('div', 'stabs'), box = el('div');
+    const show = i => {
+      d.sheet = i; const s = sheets[i]; [...tabs.children].forEach((b, j) => b.classList.toggle('on', j === i));
+      if (!s.rows.length) return box.replaceChildren(el('p', 'note', '这个工作表是空的'));
+      const t = el('table', 'grid'), b = el('tbody'); s.rows.forEach((r, n) => { const tr = el('tr'); tr.append(el('th', '', n + 1), ...r.map(c => el('td', /^-?[\d,.]+%?$/.test(c) ? 'num' : '', c))); b.append(tr); }); t.append(b);
+      box.replaceChildren(t, ...(s.total > s.rows.length ? [el('p', 'note', `共 ${s.total} 行，这里显示前 ${s.rows.length} 行`)] : []));
+    };
+    sheets.forEach((s, i) => { const b = el('button', 'ghost', s.name); b.onclick = () => show(i); tabs.append(b); });
+    w.append(tabs, box); show(Math.min(d.sheet ?? Math.max(0, sheets.findIndex(s => s.rows.length)), sheets.length - 1)); return w;
   }
 
   // ---- ＋ 菜单：文件夹和工具 ----
@@ -110,10 +159,14 @@
 
   window.files = {
     show, drawTabs, ref, opened: () => docs.map(d => d.root + '\0' + d.path),
-    setupChanged() { chips(); const ok = new Set(roots().map(r => r.path)); for (let i = docs.length; i--;) if (!ok.has(docs[i].root)) docs.splice(i, 1); if (typeof active !== 'string' && !docs.includes(active)) active = 'files'; if (!panel.hidden) select(active); else drawTabs(); },
+    setupChanged() { setPicking(false); chips(); const ok = new Set(roots().map(r => r.path)); for (let i = docs.length; i--;) if (!ok.has(docs[i].root)) docs.splice(i, 1); if (typeof active !== 'string' && !docs.includes(active)) active = 'files'; if (!panel.hidden) select(active); else drawTabs(); },
     refresh() { window.mention?.stale(); if (panel.hidden) return; if (active === 'files') drawTree(); else if (typeof active !== 'string') drawDoc(active); },
   };
   $('#showpanel').onclick = toggle; $('#padd').onclick = addFolder; $('#prefresh').onclick = () => { $('#fq').value = ''; drawTree(); };
+  $('#pselect').onclick = () => setPicking(true); $('#selend').onclick = () => setPicking(false); $('#seldel').onclick = guard(removePicked);
+  $('#selall').onclick = () => { for (const r of shown()) if (r.item.path !== '.tmp') picked.set(r.dataset.key, r.item); paintPick(); };
+  $('#selref').onclick = () => { const t = chosen(); setPicking(false); for (const x of t) quote(x.root, x.path); };
+  $('#pfiles').addEventListener('keydown', e => { if (!picking) return; if (e.key === 'Escape') { e.preventDefault(); setPicking(false); } else if (e.key === 'Backspace' && e.metaKey) { e.preventDefault(); guard(removePicked)(); } });
   $('#pmax').onclick = () => panel.classList.toggle('max');
   const setW = w => { panel.style.width = Math.min(Math.max(w, 280), innerWidth - 420) + 'px'; };
   $('#pgrip').onpointerdown = e => { e.preventDefault(); const g = e.target, x = e.clientX, w = panel.offsetWidth; g.setPointerCapture(e.pointerId); g.onpointermove = m => setW(w + x - m.clientX); g.onpointerup = () => { g.onpointermove = g.onpointerup = null; sessionStorage.panelW = panel.offsetWidth; }; };

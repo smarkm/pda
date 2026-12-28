@@ -2,7 +2,8 @@
 import mimetypes, os
 from pathlib import Path
 
-from .tools import SKIP
+from . import docs
+from .tools import SCRATCH, SKIP
 
 HIDE = {".git", ".DS_Store"}
 IMAGES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif"}
@@ -32,7 +33,7 @@ def listing(root, path):
                 out.append({"name": e.name, "dir": e.is_dir()})
             except OSError:
                 continue
-    out.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    out.sort(key=lambda x: (x["name"] == SCRATCH, not x["dir"], x["name"].lower()))
     return {"entries": out[:2000], "truncated": len(out) > 2000}
 
 
@@ -87,6 +88,15 @@ def read(root, path):
     size = p.stat().st_size
     if image_type(p):
         return {"kind": "image", "size": size, "version": p.stat().st_mtime_ns}
+    if docs.is_doc(p):
+        try:
+            if p.suffix.lower() in docs.SHEET:
+                return {"kind": "sheets", "size": size, "sheets": [{"name": s["name"], "total": len(s["rows"]), "rows": [r[:60] for r in s["rows"][:500]]} for s in docs.sheets(p)]}
+            return {"kind": "doc", "size": size, "content": docs.text(p)[:MAX_TEXT]}
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"这个文件读不了：{e}")
     if size > MAX_TEXT:
         return {"kind": "large", "size": size}
     try:

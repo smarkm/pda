@@ -2,16 +2,18 @@
 
 以后要接 Codex CLI / OpenCode，写成同样的函数放进 ~/.pda/tools/ 即可。
 """
-import asyncio, difflib, fnmatch, html, importlib.util, inspect, os, re, signal, sys, tempfile
+import asyncio, difflib, fnmatch, hashlib, html, importlib.util, inspect, os, re, signal, sys, tempfile
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from . import docs
 from .config import HOME, get_key
 
 LIMIT = 16000
-SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".DS_Store"}
+SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".DS_Store", ".tmp"}
+SCRATCH, MARK = ".tmp", "# PDA 的临时文件，可以整个删掉\n*\n"
 SENSITIVE = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc", "*credentials*", "*secret*")
 
 
@@ -43,6 +45,31 @@ class Roots:
             raise ValueError(f"这个文件夹是只读的：{path}")
         return p
 
+    # ---- 临时文件：主文件夹下的 .tmp，自带 .gitignore，不会进 git ----
+    @property
+    def scratch(self) -> Path:
+        return self.main / SCRATCH
+
+    def in_scratch(self, path: str) -> bool:
+        try:
+            p = self.resolve(path)
+        except ValueError:
+            return False
+        return p != self.scratch and p.is_relative_to(self.scratch) and p.name != ".gitignore" and not is_sensitive(p.name)
+
+    def prepare_scratch(self):
+        self.scratch.mkdir(exist_ok=True)
+        if not (self.scratch / ".gitignore").exists() and not any(self.scratch.iterdir()):
+            (self.scratch / ".gitignore").write_text(MARK, "utf-8")
+
+    def scratch_state(self) -> str:
+        """所有临时文件内容的指纹：命令用到 .tmp 时，内容变了就要重新确认。"""
+        h = hashlib.sha256()
+        for p in sorted(self.scratch.rglob("*")) if self.scratch.is_dir() else ():
+            if p.is_file():
+                h.update(f"{p}\0{p.stat().st_size}\0".encode() + (p.read_bytes() if p.stat().st_size < 5_000_000 else str(p.stat().st_mtime_ns).encode()))
+        return h.hexdigest()
+
     def show(self, p: Path) -> str:
         return str(p.relative_to(self.main)) if p.is_relative_to(self.main) else str(p)
 
@@ -65,13 +92,21 @@ def preview(roots: Roots, tool: str, args: dict) -> dict:
         p = roots.resolve(args["path"], write=True)
         before = p.read_text("utf-8") if p.exists() else ""
         after = args["content"] if tool == "write_file" else edited(before, args["old_text"], args["new_text"])
-        return {"kind": "diff", "path": args["path"], "diff": clip(make_diff(args["path"], before, after), 60000)}
+        return {"kind": "diff", "path": args["path"], "new": not p.exists(), "diff": clip(make_diff(args["path"], before, after), 60000)}
     if tool == "run_command":
-        return {"kind": "command", "command": args["command"]}
+        # 命令里用到的临时脚本，写的时候没问过，所以执行前把内容给用户看
+        scripts, d = [], roots.scratch
+        for p in sorted(d.rglob("*")) if d.is_dir() else ():
+            if p.is_file() and p.name in args["command"] and p.stat().st_size < 200_000:
+                try:
+                    scripts.append({"path": roots.show(p), "content": p.read_text("utf-8")})
+                except UnicodeDecodeError:
+                    pass
+        return {"kind": "command", "command": args["command"], "scripts": scripts[:5]}
     return {"kind": "args", "args": args}
 
 
-def file_tools(roots: Roots, on_change):
+def file_tools(roots: Roots, on_change, limit=40000):
     def list_files(path: str = ".", pattern: str = "*") -> dict:
         """列出文件夹里的文件（含子文件夹，自动跳过 node_modules、.git 等）。
 
@@ -89,17 +124,44 @@ def file_tools(roots: Roots, on_change):
                         return {"files": out, "truncated": True}
         return {"files": out}
 
-    def read_file(path: str, start_line: int = 1, max_lines: int = 400) -> dict:
-        """读取文本文件，返回内容和总行数。
+    async def read_file(path: str, start_line: int = 1, max_lines: int = 400, sheet: str = "") -> dict:
+        """读取文件，返回内容和总行数。文本、代码、Excel（xls/xlsx）、Word（docx）、PDF 都可以直接读。
+
+        Excel 会列出所有工作表，并返回其中一个工作表的内容，每行开头是行号，单元格用制表符隔开。
 
         Args:
             path: 相对当前文件夹的路径；其他已添加的文件夹用绝对路径
             start_line: 从第几行开始，从 1 算
             max_lines: 最多读多少行
+            sheet: 只对 Excel 有用，要读的工作表名；不填就读第一个有内容的
         """
-        lines = roots.resolve(path).read_text("utf-8").splitlines(True)
+        p = roots.resolve(path)
+        if p.suffix.lower() in docs.SHEET:
+            return read_sheet(await asyncio.to_thread(docs.sheets, p), sheet, start_line, max_lines)
+        try:
+            lines = (await asyncio.to_thread(docs.text, p) if docs.is_doc(p) else p.read_text("utf-8")).splitlines(True)
+        except UnicodeDecodeError:
+            raise ValueError("这不是文本文件，也不是能直接读的 Excel、Word、PDF")
         start = max(start_line, 1)
-        return {"content": clip("".join(lines[start - 1:start - 1 + max_lines]), 40000), "start_line": start, "total_lines": len(lines)}
+        return {"content": clip("".join(lines[start - 1:start - 1 + max_lines]), limit), "start_line": start, "total_lines": len(lines)}
+
+    def read_sheet(all_sheets, name, start, count):
+        info = [{"name": s["name"], "rows": len(s["rows"]), "columns": len(s["rows"][0]) if s["rows"] else 0} for s in all_sheets]
+        s = next((s for s in all_sheets if s["name"] == name), None) if name else next((s for s in all_sheets if s["rows"]), None)
+        if name and not s:
+            raise ValueError(f"没有这个工作表：{name}。有：{'、'.join(i['name'] for i in info)}")
+        if not s:
+            return {"sheets": info, "content": "（所有工作表都是空的）"}
+        start, out, size = max(start, 1), [], 0
+        for i, r in enumerate(s["rows"][start - 1:start - 1 + count], start):
+            line = f"{i}\t" + "\t".join(r).rstrip("\t")
+            size += len(line)
+            if size > limit and out:
+                break
+            out.append(line)
+        end = start + len(out) - 1
+        return {"sheets": info, "sheet": s["name"], "content": "\n".join(out), "start_line": start, "total_lines": len(s["rows"]),
+                **({"note": f"还有 {len(s['rows']) - end} 行没读，从第 {end + 1} 行接着读。要统计或汇总时，用 $DATA_PYTHON 写脚本处理整张表，比逐段读更准"} if end < len(s["rows"]) else {})}
 
     async def search_files(query: str, path: str = ".", pattern: str = "*") -> dict:
         """在文件内容里搜索文字（正则，不区分大小写）。
@@ -133,15 +195,21 @@ def file_tools(roots: Roots, on_change):
 
     def save(path, compute):
         p = roots.resolve(path, write=True)
+        temporary = roots.in_scratch(path)
+        if temporary:
+            roots.prepare_scratch()
         before = p.read_bytes() if p.exists() else None
         after = compute(before.decode("utf-8") if before is not None else "").encode("utf-8")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(after)
-        on_change(p, before, after)
+        if not temporary:
+            on_change(p, before, after)
         return {"ok": True, "path": path}
 
     def write_file(path: str, content: str) -> dict:
         """新建文件，或整个覆盖已有文件。小改动请用 edit_file。
+
+        为了完成任务临时写的脚本、中间数据，路径必须写成 .tmp/文件名；只有用户要的成品才放在别的位置。
 
         Args:
             path: 相对当前文件夹的路径；其他已添加的文件夹用绝对路径
@@ -191,6 +259,7 @@ def shell_tools(roots: Roots, cfg):
             if cfg.sandbox:
                 argv = ["/usr/bin/sandbox-exec", "-p", sandbox_profile(roots, cfg.network), *argv]
         env = {k: v for k, v in os.environ.items() if not re.search(r"(_KEY|_TOKEN|_SECRET|PASSWORD)$", k, re.I)}
+        env["DATA_PYTHON"] = sys.executable      # 装好了 pandas、openpyxl 等，给临时脚本用
         # 输出写到临时文件：命令留下后台进程时也不会卡住
         with tempfile.TemporaryFile() as out:
             proc = await asyncio.create_subprocess_exec(*argv, cwd=roots.main, env=env, stdin=asyncio.subprocess.DEVNULL,

@@ -3,6 +3,7 @@ const call = name => (...a) => ipcRenderer.invoke(name, ...a);
 contextBridge.exposeInMainWorld('desktop', {
   pickFolder: call('pick-folder'),
   reveal: call('reveal'),
+  trash: call('trash'),
   badge: n => ipcRenderer.send('badge', n),
   onStatus: f => ipcRenderer.on('status', (_, text) => f(text)),
   term: {

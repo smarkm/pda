@@ -142,6 +142,19 @@ ipcMain.handle('pick-folder', async (e, current) => {
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('reveal', (e, p) => { if (fromUI(e) && path.isAbsolute(String(p)) && fs.existsSync(p)) shell.showItemInFolder(p); });
+// 用户在文件树里删除：移到废纸篓，可以找回。返回没删掉的
+ipcMain.handle('trash', async (e, paths) => {
+  if (!fromUI(e) || !Array.isArray(paths)) return [];
+  const failed = [];
+  for (const p of paths.map(String)) {
+    const clean = path.normalize(p).replace(/\/$/, '');
+    try {
+      if (!path.isAbsolute(clean) || app.getPath('home').startsWith(clean)) throw new Error('不能删除这个位置');
+      await shell.trashItem(clean);
+    } catch (x) { failed.push({ path: p, error: x.message }); }
+  }
+  return failed;
+});
 ipcMain.on('badge', (e, n) => { if (fromUI(e) && process.platform === 'darwin') app.dock.setBadge(n > 0 ? String(Math.min(n | 0, 99)) : ''); });
 app.on('activate', show);
 app.on('window-all-closed', () => app.quit());

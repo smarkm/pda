@@ -2,7 +2,7 @@ const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const desk = window.desktop;                       // Electron 提供；浏览器里没有
 if (desk) { document.body.classList.add('app'); desk.onStatus(t => toast(t)); }
-let info, cur = null, es = null, seq = 0, live = null, thinking = null, state = 'idle', draftWs = null, draftSetup = { folders: [], tools: null }, draftProject = null;
+let info, cur = null, es = null, seq = 0, live = null, state = 'idle', draftWs = null, draftSetup = { folders: [], tools: null }, draftProject = null;
 let toolEls = {}, askEls = {}, chgEls = {}, chgCount = 0;
 
 async function api(method, path, body) {
@@ -33,35 +33,69 @@ const brief = (n, a) => NAMES[n] ? [NAMES[n], a.path || a.command || a.url || a.
 const chat = $('#chat'), logEl = $('#log');
 function add(node) {
   const stick = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
-  if (node && !node.isConnected) logEl.append(node);
+  if (node && !node.isConnected) logEl.insertBefore(node, run?.node.isConnected ? run.node : null);      // 状态行始终在最后
   if (stick) chat.scrollTop = chat.scrollHeight;
 }
-const clearLive = () => { live?.node.remove(); live = null; thinking?.remove(); thinking = null; };
+const clearLive = () => { live?.node.remove(); live = null; };
+
+// 对话末尾的状态行：正在做什么、多久了、第几步。结束后换成一行小结
+let run = null, unfinished = false;
+const took = s => s < 60 ? `${s} 秒` : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(s / 3600)} 小时 ${Math.floor(s % 3600 / 60)} 分`;
+const facts = (secs, steps) => took(Math.max(0, Math.round(secs))) + (steps ? ` · ${steps} 步` : '');
+function busy(label, wait) {
+  if (!run) {
+    const n = el('div', 'run'), text = el('span'), time = el('span', 'time'); text.setAttribute('role', 'status'); time.setAttribute('aria-live', 'off'); n.append(el('span', 'spin'), text, time);
+    run = { node: n, text, time, started: Date.now() / 1000, steps: 0 }; run.timer = setInterval(tick, 1000);
+  }
+  if (label && run.text.textContent !== label) run.text.textContent = label;
+  run.node.classList.toggle('wait', !!wait); tick(); add(run.node);
+}
+function tick() { if (run) run.time.textContent = facts(Date.now() / 1000 - run.started, run.steps); }
+function idle() { if (!run) return; clearInterval(run.timer); run.node.remove(); run = null; }
+
+// 连续的步骤合成一行，默认收起；只有一步时直接显示那一步
+let group = null;
+function addStep(d) {
+  if (!group) {
+    const n = el('div', 'steps'), b = el('button', 'shead'), list = el('div', 'slist'); b.hidden = true; b.setAttribute('aria-expanded', false);
+    b.onclick = () => { list.hidden = !list.hidden; b.setAttribute('aria-expanded', !list.hidden); }; n.append(b, list); group = { n, b, list }; add(n);
+  }
+  group.list.append(d); if (group.list.children.length === 2) { group.b.hidden = false; group.list.hidden = true; } d.group = group; summarize(group); add();
+}
+function summarize(g) {
+  const all = [...g.list.children], of = (...names) => all.filter(d => names.includes(d.tool.name)), files = ds => new Set(ds.map(d => d.tool.args.path)).size, bad = all.filter(d => d.classList.contains('bad')).length, known = Object.keys(NAMES), other = all.filter(d => !known.includes(d.tool.name)).length;
+  const say = [[files(of('read_file')), n => `读取 ${n} 个文件`], [of('list_files').length, () => '查看文件夹'], [of('search_files').length, n => `搜索 ${n} 次`], [files(of('write_file', 'edit_file')), n => `写了 ${n} 个文件`], [of('run_command').length, n => `执行 ${n} 条命令`], [of('web_search').length, n => `搜网页 ${n} 次`], [of('fetch_url').length, n => `打开 ${n} 个网页`], [other, n => `用其他工具 ${n} 次`]];
+  g.b.replaceChildren(el('span', 'tw', '›'), el('span', '', say.filter(([n]) => n).map(([n, f]) => f(n)).join('，')), el('span', 'time', bad ? ` · ${bad} 个没成功` : ''));
+}
 
 const handlers = {
-  user(e) { logEl.querySelector('.empty')?.remove(); add(el('div', 'user', e.text)); chat.scrollTop = chat.scrollHeight; },
-  thinking() { if (!live && !thinking) add(thinking = el('div', 'think', '正在想…')); },
+  user(e) { unfinished = true; group = null; logEl.querySelector('.empty')?.remove(); add(el('div', 'user', e.text)); chat.scrollTop = chat.scrollHeight; },
+  thinking() { if (run && !live) busy('正在想…'); },
   delta(e) {
-    thinking?.remove(); thinking = null;
+    if (run) busy('正在回答…');
     if (!live) { live = { node: el('div', 'ai'), text: '', raf: 0 }; add(live.node); }
     live.text += e.text;
     const l = live; l.raf ||= requestAnimationFrame(() => { l.raf = 0; l.node.innerHTML = md(l.text); add(); });
   },
-  assistant(e) { clearLive(); const n = el('div', 'ai'); n.innerHTML = md(e.text); n.title = e.model; add(n); },
+  assistant(e) { clearLive(); group = null; const n = el('div', 'ai'); n.innerHTML = md(e.text); n.title = e.model; add(n); },
   tool(e) {
     clearLive();
     const d = el('details', 'tool'), s = el('summary'), [name, what] = brief(e.name, e.args);
-    s.append(name + ' ', el('code', '', what)); d.append(s); toolEls[e.id] = d; add(d);
+    s.append(name + ' ', el('code', '', what)); d.append(s); d.classList.add('going'); toolEls[e.id] = d; d.tool = e; addStep(d);
+    d.doing = NAMES[e.name] ? `正在${NAMES[e.name]}${e.name === 'run_command' ? '命令' : what ? ' ' + what.slice(0, 60) : ''}…` : `正在用 ${e.name}…`;
+    if (run) { run.steps++; busy(d.doing); }
   },
-  tool_done(e) { const d = toolEls[e.id]; if (!d) return; if (!e.ok) d.classList.add('bad'); d.append(el('pre', 'out', e.result || '（没有输出）')); add(); },
+  tool_done(e) { const d = toolEls[e.id]; if (!d) return; d.classList.remove('going'); d.classList.add('ok'); if (!e.ok) d.classList.replace('ok', 'bad'); d.append(el('pre', 'out', e.result || '（没有输出）')); summarize(d.group); add(); if (run && !logEl.querySelector('.tool.going')) busy('正在想下一步…'); },
   approval(e) {
     clearLive();
     const c = el('div', 'ask'), sid = cur.id, k = e.detail.kind;
     c.append(el('b', '', k === 'command' ? '要执行这条命令吗？' : k === 'diff' ? `要改 ${e.detail.path} 吗？` : e.tool === 'fetch_url' ? '要打开这个网页吗？' : e.tool === 'read_file' ? '这个文件可能有密钥，要读取吗？' : `要使用 ${e.tool} 吗？`));
     c.append(k === 'diff' ? diffView(e.detail.diff) : el('pre', 'out', k === 'command' ? e.detail.command : e.detail.args.url || e.detail.args.path || JSON.stringify(e.detail.args, null, 2)));
+    for (const x of e.detail.scripts || []) { const d = el('details', 'script'); d.open = e.detail.scripts.length === 1; d.append(el('summary', '', '会运行的临时脚本 ' + x.path), el('pre', 'out', x.content)); c.append(d); }
     const row = el('div', 'row'), why = el('input'); why.placeholder = '拒绝的话，可以写原因'; why.setAttribute('aria-label', '拒绝原因');
     const btn = (t, choice, cls) => { const b = el('button', cls, t); b.onclick = guard(() => api('POST', `/sessions/${sid}/approvals/${e.id}`, { choice, reason: why.value })); return b; };
     row.append(btn('允许', 'once', 'pri')); if (e.session_label) row.append(btn(e.session_label, 'session'));
+    if (e.tool === 'write_file' && e.detail.new) { const t = btn('放到 .tmp', 'scratch'); t.title = '只是临时用的文件，别放进我的文件夹'; row.append(t); }
     row.append(why, btn('拒绝', 'deny')); c.append(row); askEls[e.id] = c; add(c); chat.scrollTop = chat.scrollHeight;
   },
   approval_done(e) { askEls[e.id]?.remove(); delete askEls[e.id]; },
@@ -72,21 +106,31 @@ const handlers = {
     chgEls[e.id] = c; $('#chglist').prepend(c); count(1);
   },
   reverted(e) { const c = chgEls[e.id]; if (!c) return; c.classList.add('rev'); c.querySelector('button').replaceWith(el('span', 'note', '已撤销')); count(-1); },
-  notice(e) { clearLive(); add(el('div', 'notice', e.text)); },
+  notice(e) { clearLive(); group = null; add(el('div', 'notice', e.text)); },
   error(e) { clearLive(); add(el('div', 'error', '出错了：' + e.text)); },
-  done() { clearLive(); window.files?.refresh(); },
+  done(e) {
+    clearLive(); idle(); unfinished = false; window.files?.refresh();
+    for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going');
+    if (e.status) add(el('div', 'end ' + e.status, { ok: '已结束', stopped: '已停止', error: '出错了，没做完' }[e.status] + ' · ' + facts(e.secs, e.steps)));
+  },
   state(e) {
-    state = e.state; const busy = state !== 'idle';
+    state = e.state; const on = state !== 'idle';
     if (e.pending) for (const id in askEls) if (!e.pending.includes(id)) handlers.approval_done({ id });   // 上次退出时没处理的确认
-    $('#send').hidden = busy; $('#stop').hidden = !busy;
-    if (state === 'running') handlers.thinking(); else { thinking?.remove(); thinking = null; }
+    $('#send').hidden = on; $('#stop').hidden = !on;
+    if (on) {
+      busy(state === 'waiting' ? '等你确认' : run && !run.node.classList.contains('wait') ? '' : [...logEl.querySelectorAll('.tool.going')].pop()?.doing || '正在想…', state === 'waiting');
+      if (e.started) { run.started = e.started; run.steps = e.steps; tick(); }
+    } else {
+      idle();
+      if (unfinished) { unfinished = false; for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going'); add(el('div', 'end error', '中途断开了，没做完。发「继续」可以接着做')); }
+    }
     list();
   }
 };
 function count(n) { chgCount += n; $('#nchg').textContent = chgCount || ''; $('#showchanges').hidden = !chgCount; window.files?.drawTabs(); }
 
 function reset() {
-  es?.close(); es = null; seq = 0; live = thinking = null; toolEls = {}; askEls = {}; chgEls = {}; chgCount = 0; state = 'idle';
+  es?.close(); es = null; seq = 0; live = null; group = null; idle(); unfinished = false; toolEls = {}; askEls = {}; chgEls = {}; chgCount = 0; state = 'idle';
   logEl.replaceChildren(); $('#chglist').replaceChildren(); count(0); $('#send').hidden = false; $('#stop').hidden = true;
 }
 function heading() {
@@ -98,7 +142,7 @@ function draft(p) {
   cur = null; draftSetup = { folders: p?.folders || [], tools: p?.tools || null, project: p?.id || null }; reset(); draftWs = p ? p.workspace : draftProject ? info.default_workspace : draftWs || info.default_workspace; draftProject = p || null; history.replaceState(null, '', location.pathname); heading();
   const a = info.assistants.some(x => x.id === p?.assistant) ? p.assistant : info.default_assistant;
   $('#assistant').value = a; pickModel(a); if (p?.model && [...$('#model').options].some(o => o.value === p.model)) $('#model').value = p.model; window.files?.setupChanged();
-  const e = el('div', 'empty'); e.append(el('h1', '', p ? `在「${p.name}」里做点什么？` : '想做点什么？'), el('p', 'note', '助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。')); logEl.append(e);
+  const e = el('div', 'empty'), logo = el('img'); logo.src = 'icon.svg'; logo.alt = ''; logo.width = 52; e.append(logo, el('h1', '', p ? `在「${p.name}」里做点什么？` : '想做点什么？'), el('p', 'note', '助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。')); logEl.append(e);
   list(); $('#input').focus();
 }
 async function setModel() {
