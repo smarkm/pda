@@ -17,7 +17,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import config, tools
+from . import config, discover, net, tools
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -72,6 +72,7 @@ class Engine:
     def __init__(self):
         config.init_home()
         self.cfg = config.load()
+        self.apply_proxy()
         self.store = Store()
         self.adk_sessions = DatabaseSessionService(db_url=f"sqlite+aiosqlite:///{config.HOME / 'adk.db'}")
         self.runs: dict[str, Run] = {}
@@ -90,6 +91,37 @@ class Engine:
     def state(self, sid):
         run = self.runs.get(sid)
         return "idle" if not run else "waiting" if run.pending else "running"
+
+    def apply_proxy(self):
+        net.apply_proxy([*(m.api_base for m in self.cfg.models), *(s.url for s in self.cfg.mcp.values()), self.cfg.search.url])
+
+    # ---- 模型 ----
+    def model(self, id):
+        m = self.cfg.get_model(id)
+        if m and "::" in m.id:
+            source, name = m.id.split("::", 1)
+            ctx = next((x["context"] for x in self.store.get("models:" + source, []) if x["name"] == name), None)
+            if ctx:
+                m = m.model_copy(update={"context": max(4096, min(m.context, ctx))})
+        return m
+
+    async def detect(self, m):
+        found = await discover.discover(m)
+        self.store.put("models:" + m.id, found)
+        return self.found(m)
+
+    def found(self, m):
+        """检测到的模型，带上是否显示在菜单里。没手动选过时：本地的能用工具就显示，云端的不显示。"""
+        picks, local = self.store.get("picks:" + m.id, {}), discover.is_local(m)
+        same = lambda n: n.removesuffix(":latest") == m.model.split("/", 1)[1].removesuffix(":latest")
+        return [{**x, "current": same(x["name"]), "shown": picks.get(x["name"], local and x["tools"] is not False)} for x in self.store.get("models:" + m.id, [])]
+
+    def pick(self, m, name, shown):
+        self.store.put("picks:" + m.id, {**self.store.get("picks:" + m.id, {}), name: shown})
+
+    def default_model(self):
+        last = self.store.get("last_model")
+        return last if last and self.cfg.get_model(last) else self.cfg.default_model
 
     # ---- 工具 ----
     async def mcp_toolset(self, name):
@@ -253,7 +285,7 @@ class Engine:
         import datetime
         cfg, sid = self.cfg, run.session["id"]
         a = cfg.get_assistant(run.session["assistant"]) or cfg.get_assistant(cfg.default_assistant)
-        m = cfg.get_model(run.session["model"]) or cfg.get_model(cfg.default_model)
+        m = self.model(run.session["model"]) or self.model(cfg.default_model)
 
         async def before_tool(tool, args, tool_context):
             self.emit(sid, {"type": "tool", "id": tool_context.function_call_id, "name": tool.name, "args": json.loads(tools_json(args))})

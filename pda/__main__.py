@@ -1,4 +1,4 @@
-import argparse, logging, os, secrets, socket, sys, threading, webbrowser
+import argparse, logging, secrets, socket, sys, threading, time, webbrowser
 
 import uvicorn
 
@@ -14,19 +14,38 @@ def main():
     token = secrets.token_urlsafe(24)
     sock = socket.socket()
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("127.0.0.1", a.port))
+    try:
+        sock.bind(("127.0.0.1", a.port))
+    except OSError:
+        sock.bind(("127.0.0.1", 0))      # 重启时原端口被占就换一个
     url = f"http://127.0.0.1:{sock.getsockname()[1]}/?token={token}"
-    server = uvicorn.Server(uvicorn.Config(create_app(token), log_level="warning", timeout_graceful_shutdown=2))
+    app, restart = create_app(token), threading.Event()
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1))
     if a.child:
         def watch():
-            sys.stdin.read()
+            for line in sys.stdin:
+                if line.strip() == "restart":
+                    restart.set()
+            restart.clear()
+            server.should_exit = True
+
+        def restart_when_idle():
+            restart.wait()
+            while app.state.e.runs:
+                time.sleep(.3)
             server.should_exit = True
         threading.Thread(target=watch, daemon=True).start()
+        threading.Thread(target=restart_when_idle, daemon=True).start()
     sock.listen()
     print("READY " + url, flush=True)
     if a.open:
         webbrowser.open(url)
     server.run(sockets=[sock])
+    if not server.started:
+        sys.exit(1)
+    if restart.is_set():
+        sys.exit(75)      # 桌面外壳看到 75 会重新拉起
 
 
-main()
+if __name__ == "__main__":
+    main()

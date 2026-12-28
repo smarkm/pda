@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PDA</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="app.js" defer></script></head>
+<title>PDA</title><link rel="icon" href="data:,"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
@@ -13,6 +13,7 @@
   <header>
     <button id="menu" class="ghost" aria-label="显示或隐藏侧栏">☰</button>
     <div class="ttl"><b id="title">新对话</b><button id="ws" class="ghost path" title="当前文件夹"></button></div>
+    <button id="showterm" class="ghost" title="打开或收起终端（⌃`）" hidden>终端</button>
     <button id="showchanges" class="ghost" hidden>改动 <span id="nchg"></span></button>
   </header>
   <div class="body">
@@ -25,11 +26,17 @@
     <div class="row"><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span class="sp"></span>
       <button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
   </div></footer>
+  <section id="term" aria-label="终端" hidden>
+    <div id="tgrip"></div>
+    <div class="tbar"><div id="ttabs"></div><button id="tnew" class="ghost" aria-label="新终端" title="在当前文件夹打开新终端">＋</button><span class="sp"></span><button id="thide" class="ghost" aria-label="收起终端" title="收起，里面的程序继续跑">⌄</button></div>
+    <div id="tviews"></div>
+  </section>
 </main>
 <dialog id="dlg">
   <div class="dh"><h2>设置</h2><button class="ghost" id="dclose" aria-label="关闭">✕</button></div>
   <h3>密钥</h3><p class="note">存在系统钥匙串里，不会写进配置文件。</p><div id="keys"></div>
-  <h3>连接检查</h3><div id="checks"></div>
+  <h3>模型</h3><p class="note">勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。</p><div id="sources"></div>
+  <h3>工具服务</h3><div id="checks"></div>
   <h3>配置</h3><p class="note" id="cfgpath"></p>
   <textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
   <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div>

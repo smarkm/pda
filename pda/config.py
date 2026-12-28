@@ -7,6 +7,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 HOME = Path(os.environ.get("PDA_HOME", Path.home() / ".pda")).expanduser()
+REPO = Path(__file__).resolve().parents[1]
 CONFIG = HOME / "config.yaml"
 TOOL_GROUPS = {"files", "shell", "web", "skills", "custom"}
 
@@ -16,7 +17,7 @@ class Strict(BaseModel):
 
 
 class Model(Strict):
-    id: str
+    id: str = Field(pattern=r"^[\w.-]+$")
     name: str
     model: str
     api_base: Optional[str] = None
@@ -70,7 +71,7 @@ class Task(Strict):
 
 
 class Config(Strict):
-    workspace: str = "~/PDA/workspace"
+    workspace: Optional[str] = None
     default_model: str
     default_assistant: str
     models: list[Model]
@@ -90,7 +91,7 @@ class Config(Strict):
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{label}有重复的名字")
         for m in [self.default_model, *(a.model for a in self.assistants), *(t.model for t in self.tasks)]:
-            if m and m not in models:
+            if m and not self.get_model(m):
                 raise ValueError(f"没有这个模型：{m}")
         for a in [self.default_assistant, *(t.assistant for t in self.tasks)]:
             if a and a not in assistants:
@@ -102,12 +103,17 @@ class Config(Strict):
         return self
 
     def workspace_path(self) -> Path:
-        p = Path(self.workspace).expanduser()
+        p = Path(self.workspace).expanduser() if self.workspace else REPO / "workspace"
         p.mkdir(parents=True, exist_ok=True)
         return p
 
     def get_model(self, id):
-        return next((m for m in self.models if m.id == id), None)
+        """id 是配置里的模型；「来源::模型名」表示用同一来源检测到的另一个模型。"""
+        source, _, name = (id or "").partition("::")
+        m = next((m for m in self.models if m.id == source), None)
+        if m and name:
+            return m.model_copy(update={"id": id, "name": name, "model": m.model.split("/", 1)[0] + "/" + name})
+        return m
 
     def get_assistant(self, id):
         return next((a for a in self.assistants if a.id == id), None)

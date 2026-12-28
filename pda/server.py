@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
-from . import config
+from . import config, discover
 from .engine import Engine, build_model, friendly
 
 STATIC = Path(__file__).parent / "static"
@@ -38,6 +38,15 @@ class Decision(BaseModel):
 class Key(BaseModel):
     name: str
     value: str
+
+
+class ModelId(BaseModel):
+    id: str
+
+
+class Pick(BaseModel):
+    name: str
+    shown: bool
 
 
 class Text(BaseModel):
@@ -84,12 +93,24 @@ def create_app(token: str) -> FastAPI:
             raise HTTPException(404, "没有这个对话")
         return s
 
+    def last_workspace():
+        """上次用的文件夹；没有就用默认的。"""
+        for s in e().store.q("SELECT workspace FROM sessions WHERE task IS NULL ORDER BY created DESC LIMIT 1"):
+            if Path(s["workspace"]).is_dir():
+                return s["workspace"]
+        return str(e().cfg.workspace_path())
+
     @app.get("/api/info")
     def info():
         c = e().cfg
-        return {"models": [{"id": m.id, "name": m.name, "ready": not m.key or bool(config.get_key(m.key))} for m in c.models],
+        models = []
+        for m in c.models:
+            ready = not m.key or bool(config.get_key(m.key))
+            more = [{"id": f"{m.id}::{x['name']}", "name": x["label"], "source": m.id} for x in e().found(m) if x["shown"] and not x["current"]]
+            models += [{"id": m.id, "name": m.name, "source": m.id, "ready": ready, "model": m.model.split("/", 1)[1]}, *({**x, "ready": ready} for x in more)]
+        return {"models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
                 "assistants": [{"id": a.id, "name": a.name, "model": a.model} for a in c.assistants],
-                "default_model": c.default_model, "default_assistant": c.default_assistant, "default_workspace": str(c.workspace_path()),
+                "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": last_workspace(),
                 "home": str(config.HOME), "keys": {k: bool(config.get_key(k)) for k in config.key_names(c)},
                 "tasks": [{"name": t.name, "at": t.at} for t in c.tasks], "mcp": list(c.mcp)}
 
@@ -104,7 +125,7 @@ def create_app(token: str) -> FastAPI:
         if not ws.is_absolute() or not ws.is_dir():
             raise HTTPException(400, f"文件夹不存在：{ws}")
         a = c.get_assistant(b.assistant or c.default_assistant) or c.get_assistant(c.default_assistant)
-        return e().store.new_session(ws.resolve(), a.id, b.model or a.model or c.default_model)
+        return e().store.new_session(ws.resolve(), a.id, b.model or a.model or e().default_model())
 
     @app.patch("/api/sessions/{sid}")
     def patch(sid: str, b: Patch):
@@ -181,6 +202,7 @@ def create_app(token: str) -> FastAPI:
     async def put_config(b: Text):
         try:
             e().cfg = config.save(b.text)
+            e().apply_proxy()
         except ValidationError as x:
             raise HTTPException(400, "\n".join(f"{'.'.join(map(str, i['loc']))}：{i['msg'].removeprefix('Value error, ')}" for i in x.errors()))
         except Exception as x:
@@ -197,11 +219,42 @@ def create_app(token: str) -> FastAPI:
             raise HTTPException(500, f"写入钥匙串失败：{x}")
         return {"ok": True}
 
-    @app.post("/api/models/{mid}/test")
-    async def test_model(mid: str):
+    @app.post("/api/models/{mid}/detect")
+    async def detect(mid: str):
+        m = e().cfg.get_model(mid)
+        if not m:
+            raise HTTPException(404, "没有这个模型")
+        try:
+            return {"models": await e().detect(m)}
+        except Exception as x:
+            raise HTTPException(400, await discover.explain(x))
+
+    @app.post("/api/detect-local")
+    async def detect_local():
+        """打开应用时悄悄刷新本地模型；连不上就沿用上次的结果。"""
+        await asyncio.gather(*(e().detect(m) for m in e().cfg.models if discover.is_local(m)), return_exceptions=True)
+        return {"ok": True}
+
+    @app.put("/api/models/{mid}/pick")
+    def pick(mid: str, b: Pick):
+        m = e().cfg.get_model(mid)
+        if not m:
+            raise HTTPException(404, "没有这个模型")
+        e().pick(m, b.name, b.shown)
+        return {"ok": True}
+
+    @app.put("/api/last-model")
+    def last_model(b: ModelId):
+        if not e().cfg.get_model(b.id):
+            raise HTTPException(404, "没有这个模型")
+        e().store.put("last_model", b.id)
+        return {"ok": True}
+
+    @app.post("/api/test-model")
+    async def test_model(b: ModelId):
         from google.adk.models.llm_request import LlmRequest
         from google.genai import types
-        m = e().cfg.get_model(mid)
+        m = e().model(b.id)
         if not m:
             raise HTTPException(404, "没有这个模型")
         try:

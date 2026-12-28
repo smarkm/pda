@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const desk = window.desktop;                       // Electron 提供；浏览器里没有
-if (desk) document.body.classList.add('app');
+if (desk) { document.body.classList.add('app'); desk.onStatus(t => toast(t)); }
 let info, cur = null, es = null, seq = 0, live = null, thinking = null, state = 'idle', draftWs = null;
 let toolEls = {}, askEls = {}, chgEls = {}, chgCount = 0;
 
@@ -12,6 +12,7 @@ async function api(method, path, body) {
   return d;
 }
 let tt; const toast = m => { $('#toast').textContent = m; $('#toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('#toast').classList.remove('on'), 4000); };
+window.toast = toast; window.currentFolder = () => cur?.workspace || draftWs;      // 给终端面板用
 const guard = f => async (...a) => { try { return await f(...a); } catch (e) { toast(e.message); } };
 
 const md = t => DOMPurify.sanitize(marked.parse(t), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] });
@@ -93,14 +94,18 @@ function heading() {
   $('#ws').textContent = w; $('#ws').title = cur ? w : `${w}\n点击更换`; $('#ws').disabled = !!cur;
 }
 function draft() {
-  cur = null; reset(); draftWs = localStorage.ws || info.default_workspace; heading();
+  cur = null; reset(); draftWs ||= info.default_workspace; history.replaceState(null, '', location.pathname); heading();
   $('#assistant').value = info.default_assistant; pickModel(info.default_assistant);
   const e = el('div', 'empty'); e.append(el('h1', '', '想做点什么？'), el('p', 'note', '助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。')); logEl.append(e);
   list(); $('#input').focus();
 }
+async function setModel() {
+  const id = $('#model').value; await api('PUT', '/last-model', { id }); info.default_model = id;
+  if (cur) { cur = await api('PATCH', '/sessions/' + cur.id, { model: id }); if (state !== 'idle') toast('下一条消息起用新模型'); }
+}
 function pickModel(aid) { $('#model').value = info.assistants.find(a => a.id === aid)?.model || info.default_model; }
 function open(s) {
-  reset(); cur = s; heading(); $('#assistant').value = s.assistant; $('#model').value = s.model;
+  reset(); cur = s; heading(); history.replaceState(null, '', '#' + s.id); $('#assistant').value = s.assistant; $('#model').value = s.model;
   if (!$('#assistant').value) $('#assistant').value = info.default_assistant; if (!$('#model').value) $('#model').value = info.default_model;
   es = new EventSource(`/api/sessions/${s.id}/events`);
   es.onmessage = m => { const e = JSON.parse(m.data); if (e.seq) { if (e.seq <= seq) return; seq = e.seq; } handlers[e.type]?.(e); };
@@ -119,28 +124,37 @@ let lt; const list = () => { clearTimeout(lt); lt = setTimeout(async () => {
 }, 60); };
 
 const input = $('#input'), grow = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; };
-input.oninput = grow;
+input.oninput = () => { sessionStorage.input = input.value; grow(); };
 const send = guard(async () => {
   const text = input.value.trim(); if (!text || state !== 'idle') return;
   if (!cur) open(await api('POST', '/sessions', { workspace: draftWs, assistant: $('#assistant').value, model: $('#model').value }));
-  await api('POST', `/sessions/${cur.id}/messages`, { text }); input.value = ''; grow();
+  await api('POST', `/sessions/${cur.id}/messages`, { text }); input.value = sessionStorage.input = ''; grow();
 });
 input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } };
 $('#send').onclick = send; $('#stop').onclick = guard(() => api('POST', `/sessions/${cur.id}/stop`));
 $('#new').onclick = draft; $('#menu').onclick = () => document.body.classList.toggle('noside');
-document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'n') { e.preventDefault(); draft(); } });
+document.addEventListener('keydown', e => { if ((e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) && e.key === 'n') { e.preventDefault(); draft(); } });
 $('#showchanges').onclick = () => $('#changes').hidden = !$('#changes').hidden; $('#closechg').onclick = () => $('#changes').hidden = true;
-$('#model').onchange = guard(async () => { if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { model: $('#model').value }); });
+$('#model').onchange = guard(setModel);
 $('#assistant').onchange = guard(async () => { pickModel($('#assistant').value); if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { assistant: $('#assistant').value, model: $('#model').value }); });
 
-const setWs = w => { draftWs = localStorage.ws = w; heading(); };
+const setWs = w => { draftWs = w; heading(); };
 $('#ws').onclick = async () => { if (desk) { const p = await desk.pickFolder(draftWs); if (p) setWs(p); } else { $('#pickv').value = draftWs; $('#pick').showModal(); } };
 $('#pickno').onclick = () => $('#pick').close(); $('#pickok').onclick = () => { if ($('#pickv').value.trim()) setWs($('#pickv').value.trim()); $('#pick').close(); };
 
 async function loadInfo() {
   info = await api('GET', '/info');
   const fill = (s, xs, label) => { const v = s.value; s.replaceChildren(...xs.map(x => { const o = el('option', '', label(x)); o.value = x.id; return o; })); if (xs.some(x => x.id === v)) s.value = v; };
-  fill($('#assistant'), info.assistants, a => a.name); fill($('#model'), info.models, m => m.name + (m.ready ? '' : '（缺密钥）'));
+  fill($('#assistant'), info.assistants, a => a.name);
+  const s = $('#model'), v = s.value, opt = (m, t) => { const o = el('option', '', t + (m.ready ? '' : '（缺密钥）')); o.value = m.id; return o; };
+  s.replaceChildren(...info.sources.map(src => {
+    const ms = info.models.filter(m => m.source === src.id);
+    if (ms.length === 1) return opt(ms[0], src.name);
+    const g = el('optgroup'); g.label = src.name; g.append(...ms.map(m => opt(m, m.model || m.name))); return g;
+  }));
+  // 正在用的模型即使没勾选，也要留在菜单里
+  for (const id of [cur?.model, info.default_model]) if (id && ![...s.options].some(o => o.value === id) && id.includes('::') && info.sources.some(x => x.id === id.split('::')[0])) s.append(opt({ id, ready: true }, id.split('::')[1]));
+  if ([...s.options].some(o => o.value === v)) s.value = v;
 }
 function settingsBody() {
   $('#keys').replaceChildren(...Object.entries(info.keys).map(([k, ok]) => {
@@ -148,15 +162,48 @@ function settingsBody() {
     b.onclick = guard(async () => { if (!i.value) return; await api('POST', '/keys', { name: k, value: i.value }); toast('已保存到钥匙串'); await loadInfo(); settingsBody(); });
     l.append(el('span', '', k), i, b); return l;
   }));
+  $('#sources').replaceChildren(...info.sources.map(sourceRow));
+  if (!info.mcp.length) $('#checks').textContent = '没有配置';
   const check = (name, path, good) => {
     const l = el('div', 'line'), m = el('span', 'msg'), b = el('button', '', '检查');
     b.onclick = async () => { b.disabled = true; m.className = 'msg'; m.textContent = '检查中…'; try { m.textContent = good(await api('POST', path)); } catch (e) { m.className = 'msg bad'; m.textContent = e.message; } b.disabled = false; };
     l.append(el('span', '', name), b, m); return l;
   };
-  $('#checks').replaceChildren(...info.models.map(m => check(m.name, `/models/${encodeURIComponent(m.id)}/test`, () => '可以用')), ...info.mcp.map(n => check(n, `/mcp/${encodeURIComponent(n)}/test`, d => `已连接，${d.tools.length} 个工具`)));
+  $('#checks').replaceChildren(...info.mcp.map(n => check(n, `/mcp/${encodeURIComponent(n)}/test`, d => `已连接，${d.tools.length} 个工具`)));
+}
+function sourceRow(src) {
+  const box = el('div', 'src'), l = el('div', 'line'), m = el('span', 'msg', '检测中…'), more = el('div', 'found'), again = el('button', '', '重新检测'), url = `/models/${encodeURIComponent(src.id)}`;
+  const main = info.models.find(x => x.id === src.id);
+  const tryIt = (id, b, out) => async () => { b.disabled = true; out.className = 'msg'; out.textContent = '等它回复…'; try { await api('POST', '/test-model', { id }); out.textContent = '可以用'; } catch (e) { out.className = 'msg bad'; out.textContent = e.message; } b.disabled = false; };
+  const detect = async () => {
+    again.disabled = true; m.className = 'msg'; m.textContent = '检测中…'; more.replaceChildren();
+    try {
+      const { models } = await api('POST', url + '/detect'), has = models.some(x => x.current);
+      m.textContent = `已连接，${models.length} 个模型` + (has ? '' : `。注意：列表里没有配置的 ${main.model}`); if (!has) m.className = 'msg bad';
+      const d = el('details'), s = el('summary', '', '选择模型'), rows = models.map(x => {
+        const r = el('div', 'mrow'), lab = el('label'), c = el('input'), out = el('span', 'msg'), t = el('button', 'ghost', '试一句'); c.type = 'checkbox'; c.checked = x.current || x.shown; c.disabled = x.current;
+        lab.append(c, ' ' + x.label); if (x.label !== x.name) lab.title = x.name;
+        if (x.current) lab.append(el('span', 'note', '　配置里的')); if (x.tools === false) lab.append(el('span', 'note', '　不支持工具，当助手会出错'));
+        c.onchange = guard(async () => { await api('PUT', url + '/pick', { name: x.name, shown: c.checked }); await loadInfo(); });
+        t.onclick = tryIt(x.current ? src.id : `${src.id}::${x.name}`, t, out); r.append(lab, out, t); return r;
+      });
+      d.append(s); if (rows.length > 12) { const f = el('input', 'filter'); f.placeholder = '筛选'; f.setAttribute('aria-label', '筛选模型'); f.oninput = () => rows.forEach((r, i) => r.hidden = !(models[i].name + models[i].label).toLowerCase().includes(f.value.trim().toLowerCase())); d.append(f); }
+      const wrap = el('div', 'mlist'); wrap.append(...rows); d.append(wrap); if (rows.length) more.append(d);
+      await loadInfo();
+    } catch (e) { m.className = 'msg bad'; m.textContent = e.message; }
+    again.disabled = false;
+  };
+  again.onclick = detect; l.append(el('span', '', src.name), m, again); box.append(l, more);
+  if (main.ready) detect(); else m.textContent = '还没有密钥，填好后会自动检测';
+  return box;
 }
 $('#settings').onclick = guard(async () => { await loadInfo(); settingsBody(); $('#cfg').value = (await api('GET', '/config')).text; $('#cfgpath').textContent = info.home + '/config.yaml'; $('#cfgmsg').textContent = ''; $('#dlg').showModal(); });
 $('#dclose').onclick = () => $('#dlg').close();
 $('#cfgsave').onclick = async () => { const m = $('#cfgmsg'); try { await api('PUT', '/config', { text: $('#cfg').value }); m.className = 'msg'; m.textContent = '已保存，下一条消息起生效'; await loadInfo(); settingsBody(); } catch (e) { m.className = 'msg bad'; m.textContent = e.message; } };
 
-guard(async () => { await loadInfo(); draft(); setInterval(list, 10000); })();
+guard(async () => { await loadInfo();
+  const id = location.hash.slice(1), old = id && (await api('GET', '/sessions')).find(s => s.id === id);   // 重启后回到原来的对话
+  if (old) { open(old); list(); } else draft();
+  window.restoreFocus?.();
+  input.value = sessionStorage.input || ''; grow(); setInterval(list, 10000);
+  await api('POST', '/detect-local'); await loadInfo(); })();

@@ -166,6 +166,54 @@ def test_model_down(tmp_path):
     run(go, tmp_path, models=[{"id": "local", "name": "坏", "model": "openai/x", "api_base": "http://127.0.0.1:9/v1", "options": {"num_retries": 0}}])
 
 
+def test_detect_and_switch(tmp_path):
+    ms = [{"id": "local", "name": "假模型", "model": "openai/fake", "api_base": URL},
+          {"id": "ol", "name": "Ollama", "model": "ollama_chat/glm-4.7-flash", "api_base": URL.removesuffix("/v1"), "context": 32768},
+          {"id": "cloud", "name": "云", "model": "openai/fake", "api_base": URL, "key": "nokey"}]
+    async def go(e, sid):
+        found = {x["name"]: x for x in await e.detect(e.cfg.get_model("ol"))}
+        assert set(found) == {"glm-4.7-flash:latest", "qwen3:8b", "gemma:2b"}        # 向量模型不列
+        assert found["glm-4.7-flash:latest"]["current"] and found["qwen3:8b"]["shown"] and not found["gemma:2b"]["shown"]
+        e.pick(e.cfg.get_model("ol"), "qwen3:8b", False)
+        assert not next(x for x in await e.detect(e.cfg.get_model("ol")) if x["name"] == "qwen3:8b")["shown"]
+        m = e.model("ol::qwen3:8b")
+        assert m.model == "ollama_chat/qwen3:8b" and m.context == 8192
+        with pytest.raises(RuntimeError, match="密钥"): await e.detect(e.cfg.get_model("cloud"))
+        assert [x["name"] for x in await e.detect(e.cfg.get_model("local"))] == ["fake", "fake-big"]
+        await turn(e, sid, "一")
+        assert fake_llm.requests[-1]["model"] == "fake"
+        e.store.q("UPDATE sessions SET model=? WHERE id=?", "local::fake-big", sid)      # 对话中途切换
+        ev, _ = await turn(e, sid, "二")
+        assert fake_llm.requests[-1]["model"] == "fake-big" and "一" in json.dumps(fake_llm.requests[-1], ensure_ascii=False)
+    run(go, tmp_path, models=ms)
+
+
+def test_proxy_skips_lan(monkeypatch):
+    import httpx
+    from pda import discover, net
+    for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(k, "")
+    monkeypatch.setattr(net, "_NO_PROXY", "")
+    monkeypatch.setattr(net, "_START", {"http": "http://127.0.0.1:9", "https": "http://127.0.0.1:9"})     # 坏代理
+    net.apply_proxy(["http://studio.local:11434", "http://192.168.1.5:11434", "https://api.example.com"])
+    c = httpx.AsyncClient()
+    direct = lambda u: c._transport_for_url(httpx.URL(u)) is c._transport
+    assert direct("http://studio.local:11434/api/tags") and direct("http://192.168.1.5:11434") and direct("http://127.0.0.1:1")
+    assert not direct("https://api.example.com")
+    m = config.Model(id="o", name="o", model="ollama_chat/glm-4.7-flash", api_base=URL.removesuffix("/v1"))
+    assert asyncio.run(discover.discover(m))      # 走坏代理就会失败
+
+
+def test_diagnose(monkeypatch):
+    from pda import net
+    go = lambda url: asyncio.run(net.diagnose(url, RuntimeError("x")))
+    assert "没有服务在听" in go("http://127.0.0.1:9")
+    assert "能连上" in go(URL)
+    assert "找不到" in go("http://nope.invalid:1")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert "本地网络" in go("http://nope-nope.local:11434")
+
+
 def test_schedule(tmp_path):
     async def go(e, sid):
         day = datetime.datetime(2026, 12, 29)     # 周二
@@ -179,6 +227,11 @@ def test_schedule(tmp_path):
     run(go, tmp_path, tasks=[{"name": "简报", "at": "08:30", "days": [2], "prompt": "hi"}])
 
 
+def test_default_workspace_follows_repo():
+    c = config.parse((Path(config.__file__).parent / "default_config.yaml").read_text())
+    assert c.workspace_path() == Path(__file__).resolve().parents[1] / "workspace"
+
+
 def test_config_errors():
     good = (Path(config.__file__).parent / "default_config.yaml").read_text()
     c = config.parse(good)
@@ -190,7 +243,7 @@ def test_config_errors():
 def test_http_guard():
     from starlette.testclient import TestClient
     from pda.server import create_app
-    config.CONFIG.write_text((Path(config.__file__).parent / "default_config.yaml").read_text().replace("~/PDA/workspace", str(config.HOME / "ws")))
+    config.CONFIG.write_text((Path(config.__file__).parent / "default_config.yaml").read_text())
     with TestClient(create_app("tok"), base_url="http://127.0.0.1:1") as c:
         assert c.get("/api/info").status_code == 401
         assert c.get("/?token=bad").status_code == 401

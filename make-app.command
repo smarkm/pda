@@ -1,0 +1,39 @@
+#!/bin/zsh -l
+# 生成 PDA.app，放进「应用程序」文件夹后可以拖到 Dock。
+# 它直接运行这个仓库里的代码，所以平时改代码不用重新生成；
+# 只有挪了仓库位置、升级 Electron 或换图标时才需要再跑一次。
+set -e
+cd "$(dirname "$0")"
+REPO="$PWD"
+zsh start.command --setup
+DEST="$HOME/Applications"; OUT="$DEST/PDA.app"; TMP="$(mktemp -d)/PDA.app"
+echo "正在生成 PDA.app…"
+ditto desktop/node_modules/electron/dist/Electron.app "$TMP"
+P="$TMP/Contents/Info.plist"
+for kv in CFBundleName=PDA CFBundleDisplayName=PDA CFBundleIdentifier=local.smark.pda CFBundleIconFile=pda.icns \
+          "NSLocalNetworkUsageDescription=用来连接局域网里的模型服务，例如 Ollama。"; do
+  plutil -replace "${kv%%=*}" -string "${kv#*=}" "$P"
+done
+cp desktop/icon.icns "$TMP/Contents/Resources/pda.icns"
+mkdir -p "$TMP/Contents/Resources/app"
+.venv/bin/python - "$REPO" "$TMP/Contents/Resources/app" <<'PY'
+import json, pathlib, sys
+repo, out = sys.argv[1], pathlib.Path(sys.argv[2])
+(out / "package.json").write_text(json.dumps({"name": "pda", "productName": "PDA", "version": "0.1.0", "main": "index.js"}))
+(out / "index.js").write_text(f"""const main = {json.dumps(repo + "/desktop/main.js")};
+if (require('fs').existsSync(main)) require(main);
+else {{
+  const {{ app, dialog }} = require('electron');
+  app.whenReady().then(() => {{ dialog.showErrorBox('找不到 PDA 的代码', main + '\\n\\n仓库挪了位置的话，请在新位置运行 zsh make-app.command'); app.quit(); }});
+}}
+""")
+PY
+xattr -cr "$TMP"
+codesign --force --deep --sign - "$TMP"      # 改过内容必须重新签名，否则 Apple 芯片上打不开
+mkdir -p "$DEST"
+rm -rf "$OUT"
+mv "$TMP" "$OUT"
+touch "$OUT"
+echo "好了：$OUT"
+echo "把它拖到 Dock 即可。"
+open -R "$OUT"

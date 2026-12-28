@@ -1,7 +1,7 @@
 # PDA · 配置文件。改完在界面点「保存」即可生效，不用重启。
 
-# 默认工作文件夹，助手产出的文件放这里。新建对话时可以换成别的文件夹。
-workspace: ~/PDA/workspace
+# 默认工作文件夹，助手产出的文件放这里。不写就用仓库里的 workspace/；新建对话时可以换。
+# workspace: ~/Documents/PDA
 
 default_model: local
 default_assistant: general

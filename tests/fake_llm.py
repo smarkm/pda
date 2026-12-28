@@ -8,7 +8,20 @@ requests = []
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
+    def reply(self, obj, code=200):
+        out = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
+    def do_GET(self):
+        if self.path == "/v1/models": return self.reply({"data": [{"id": x} for x in ("fake", "fake-big", "text-embedding-1")]})
+        if self.path == "/api/tags": return self.reply({"models": [{"name": x} for x in ("glm-4.7-flash:latest", "qwen3:8b", "gemma:2b", "bge-m3:latest")]})
+        self.reply({}, 404)
+
     def do_POST(self):
+        if self.path == "/api/show":
+            name = json.loads(self.rfile.read(int(self.headers["content-length"])))["model"]
+            caps = {"gemma:2b": ["completion"], "bge-m3:latest": ["embedding"]}.get(name, ["completion", "tools"])
+            return self.reply({"capabilities": caps, "model_info": {"x.context_length": 8192}})
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         requests.append(body)
         msgs = body["messages"]

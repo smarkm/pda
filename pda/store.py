@@ -14,6 +14,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, data TEXT);
         CREATE INDEX IF NOT EXISTS ev ON events(session, seq);
         CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY, session TEXT, path TEXT, before BLOB, after BLOB, ts REAL, reverted INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
         CREATE TABLE IF NOT EXISTS task_runs(name TEXT PRIMARY KEY, day TEXT);
         """)
 
@@ -24,6 +25,13 @@ class Store:
     def one(self, sql, *args):
         rows = self.q(sql, *args)
         return rows[0] if rows else None
+
+    def get(self, k, default=None):
+        row = self.one("SELECT v FROM kv WHERE k=?", k)
+        return json.loads(row["v"]) if row else default
+
+    def put(self, k, v):
+        self.q("INSERT OR REPLACE INTO kv VALUES(?,?)", k, json.dumps(v, ensure_ascii=False))
 
     def new_session(self, workspace, assistant, model, title="新对话", task=None):
         id, now = uuid.uuid4().hex, time.time()
