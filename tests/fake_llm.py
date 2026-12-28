@@ -1,0 +1,45 @@
+"""假的 OpenAI 兼容服务：按用户消息里的 [[JSON 数组]] 依次给出回复，用来走通真实的 ADK + LiteLLM 链路。"""
+import json, re, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+requests = []
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        requests.append(body)
+        msgs = body["messages"]
+        text = lambda m: m["content"] if isinstance(m["content"], str) else "".join(p.get("text", "") for p in m["content"] or [])
+        i = max(i for i, m in enumerate(msgs) if m["role"] == "user")
+        found = re.search(r"\[\[(.*)\]\]", text(msgs[i]), re.S)
+        steps = json.loads("[" + found[1] + "]") if found else ["好的"]
+        n = sum(m["role"] == "assistant" for m in msgs[i + 1:])
+        step = steps[min(n, len(steps) - 1)]
+        if isinstance(step, str):
+            deltas = [{"role": "assistant", "content": c} for c in re.findall(r"[\s\S]{1,8}", step)]
+            fin = "stop"
+        else:
+            calls = step if isinstance(step, list) else [step]
+            deltas = [{"role": "assistant", "tool_calls": [{"index": k, "id": f"c{len(requests)}_{k}", "type": "function",
+                       "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for k, c in enumerate(calls)]}]
+            fin = "tool_calls"
+        base = {"id": "x", "created": 1, "model": body["model"]}
+        self.send_response(200)
+        if body.get("stream"):
+            self.send_header("content-type", "text/event-stream"); self.end_headers()
+            for d, f in [*((d, None) for d in deltas), ({}, fin)]:
+                self.wfile.write(f"data: {json.dumps({**base, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': d, 'finish_reason': f}]})}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+        else:
+            msg = {"role": "assistant", "content": step if isinstance(step, str) else None}
+            out = json.dumps({**base, "object": "chat.completion", "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
+            self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
+
+def start(port=0):
+    s = ThreadingHTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{s.server_port}/v1"

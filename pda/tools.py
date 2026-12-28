@@ -1,0 +1,269 @@
+"""内置工具。每个工具就是一个带类型和说明的普通函数，ADK 会自动生成给模型看的声明。
+
+以后要接 Codex CLI / OpenCode，写成同样的函数放进 ~/.pda/tools/ 即可。
+"""
+import asyncio, difflib, fnmatch, html, importlib.util, inspect, os, re, signal, sys, tempfile
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+from .config import HOME, get_key
+
+LIMIT = 16000
+SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".DS_Store"}
+SENSITIVE = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc", "*credentials*", "*secret*")
+
+
+def clip(text: str, limit=LIMIT) -> str:
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return f"{text[:half]}\n\n…（中间省略 {len(text) - limit} 个字符）…\n\n{text[-half:]}"
+
+
+def is_sensitive(path: str) -> bool:
+    name = Path(path).name.lower()
+    return any(fnmatch.fnmatch(name, p) for p in SENSITIVE) and name not in (".env.example", ".env.sample")
+
+
+def resolve(workspace: Path, path: str) -> Path:
+    root = workspace.resolve()
+    p = (root / Path(path).expanduser()).resolve()
+    if not p.is_relative_to(root):
+        raise ValueError(f"只能访问当前文件夹里的文件：{path}")
+    return p
+
+
+def edited(old: str, old_text: str, new_text: str) -> str:
+    n = old.count(old_text) if old_text else 0
+    if n != 1:
+        raise ValueError("没找到要替换的原文，请先重新读取文件" if n == 0 else f"原文出现了 {n} 次，请多带几行上下文")
+    return old.replace(old_text, new_text, 1)
+
+
+def make_diff(path: str, before: str, after: str) -> str:
+    return "".join(l if l.endswith("\n") else l + "\n" for l in difflib.unified_diff(
+        before.splitlines(True), after.splitlines(True), f"a/{path}", f"b/{path}"))
+
+
+def preview(workspace: Path, tool: str, args: dict) -> dict:
+    """给确认卡片看的内容。参数有误时抛错，不必打扰用户。"""
+    if tool in ("write_file", "edit_file"):
+        p = resolve(workspace, args["path"])
+        before = p.read_text("utf-8") if p.exists() else ""
+        after = args["content"] if tool == "write_file" else edited(before, args["old_text"], args["new_text"])
+        return {"kind": "diff", "path": args["path"], "diff": clip(make_diff(args["path"], before, after), 60000)}
+    if tool == "run_command":
+        return {"kind": "command", "command": args["command"]}
+    return {"kind": "args", "args": args}
+
+
+def file_tools(workspace: Path, on_change):
+    def list_files(path: str = ".", pattern: str = "*") -> dict:
+        """列出文件夹里的文件（含子文件夹，自动跳过 node_modules、.git 等）。
+
+        Args:
+            path: 相对当前文件夹的路径
+            pattern: 文件名通配，例如 *.py
+        """
+        root, base, out = workspace.resolve(), resolve(workspace, path), []
+        for d, dirs, files in os.walk(base):
+            dirs[:] = sorted(x for x in dirs if x not in SKIP)
+            for f in sorted(files):
+                if f not in SKIP and fnmatch.fnmatch(f, pattern):
+                    out.append(str((Path(d) / f).relative_to(root)))
+                    if len(out) >= 500:
+                        return {"files": out, "truncated": True}
+        return {"files": out}
+
+    def read_file(path: str, start_line: int = 1, max_lines: int = 400) -> dict:
+        """读取文本文件，返回内容和总行数。
+
+        Args:
+            path: 相对当前文件夹的路径
+            start_line: 从第几行开始，从 1 算
+            max_lines: 最多读多少行
+        """
+        lines = resolve(workspace, path).read_text("utf-8").splitlines(True)
+        start = max(start_line, 1)
+        return {"content": clip("".join(lines[start - 1:start - 1 + max_lines]), 40000), "start_line": start, "total_lines": len(lines)}
+
+    async def search_files(query: str, path: str = ".", pattern: str = "*") -> dict:
+        """在文件内容里搜索文字（正则，不区分大小写）。
+
+        Args:
+            query: 正则表达式
+            path: 在哪个子文件夹里搜
+            pattern: 文件名通配，例如 *.ts
+        """
+        rx, base, root = re.compile(query, re.I), resolve(workspace, path), workspace.resolve()
+
+        def scan():
+            hits = []
+            for d, dirs, files in os.walk(base):
+                dirs[:] = [x for x in dirs if x not in SKIP]
+                for f in files:
+                    p = Path(d) / f
+                    if not fnmatch.fnmatch(f, pattern) or is_sensitive(f) or p.is_symlink() or p.stat().st_size > 2_000_000:
+                        continue
+                    try:
+                        text = p.read_text("utf-8")
+                    except (UnicodeDecodeError, OSError):
+                        continue
+                    for i, line in enumerate(text.splitlines(), 1):
+                        if rx.search(line):
+                            hits.append(f"{p.relative_to(root)}:{i}: {line.strip()[:240]}")
+                            if len(hits) >= 100:
+                                return {"matches": hits, "truncated": True}
+            return {"matches": hits}
+        return await asyncio.to_thread(scan)
+
+    def save(path, compute):
+        p = resolve(workspace, path)
+        before = p.read_bytes() if p.exists() else None
+        after = compute(before.decode("utf-8") if before is not None else "").encode("utf-8")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(after)
+        on_change(p, before, after)
+        return {"ok": True, "path": path}
+
+    def write_file(path: str, content: str) -> dict:
+        """新建文件，或整个覆盖已有文件。小改动请用 edit_file。
+
+        Args:
+            path: 相对当前文件夹的路径
+            content: 完整的文件内容
+        """
+        return save(path, lambda _: content)
+
+    def edit_file(path: str, old_text: str, new_text: str) -> dict:
+        """替换文件里的一段文字。old_text 必须和原文完全一致，并且只出现一次。
+
+        Args:
+            path: 相对当前文件夹的路径
+            old_text: 要替换的原文
+            new_text: 替换后的内容
+        """
+        if not resolve(workspace, path).exists():
+            raise ValueError(f"文件不存在：{path}")
+        return save(path, lambda old: edited(old, old_text, new_text))
+
+    return [list_files, read_file, search_files, write_file, edit_file]
+
+
+def sandbox_profile(workspace: Path, network: bool) -> str:
+    home = Path.home().resolve()
+    q = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    writable = [workspace.resolve(), "/private/tmp", "/private/var/folders", home / ".cache", home / ".npm", home / "Library/Caches"]
+    hidden = [home / ".ssh", home / ".aws", home / ".gnupg", home / "Library/Keychains", HOME.resolve() / "app.db", HOME.resolve() / "adk.db"]
+    return "\n".join([
+        "(version 1)", "(allow default)", "(deny file-write*)",
+        "(allow file-write* " + " ".join(f"(subpath {q(p)})" for p in writable) + ' (regex #"^/dev/"))',
+        "(deny file-read* " + " ".join(f"(subpath {q(p)})" for p in hidden) + ")",
+        "" if network else "(deny network*)"])
+
+
+def shell_tools(workspace: Path, cfg):
+    async def run_command(command: str) -> dict:
+        """在当前文件夹里执行 shell 命令，返回输出和退出码。不支持需要交互输入的命令。
+
+        Args:
+            command: 完整的命令
+        """
+        argv = ["/bin/bash", "-c", command]
+        if sys.platform == "darwin":
+            argv[0] = "/bin/zsh"
+            if cfg.sandbox:
+                argv = ["/usr/bin/sandbox-exec", "-p", sandbox_profile(workspace, cfg.network), *argv]
+        env = {k: v for k, v in os.environ.items() if not re.search(r"(_KEY|_TOKEN|_SECRET|PASSWORD)$", k, re.I)}
+        # 输出写到临时文件：命令留下后台进程时也不会卡住
+        with tempfile.TemporaryFile() as out:
+            proc = await asyncio.create_subprocess_exec(*argv, cwd=workspace, env=env, stdin=asyncio.subprocess.DEVNULL,
+                                                        stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+            timed_out = False
+            try:
+                await asyncio.wait_for(proc.wait(), cfg.timeout)
+            except asyncio.TimeoutError:
+                timed_out = True
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                await proc.wait()
+            out.seek(0)
+            text = clip(out.read().decode("utf-8", "replace"))
+        if timed_out:
+            return {"error": f"超过 {cfg.timeout} 秒，已停止", "output": text}
+        return {"exit_code": proc.returncode, "output": text}
+    return [run_command]
+
+
+def web_tools(cfg):
+    async def fetch_url(url: str) -> dict:
+        """读取一个网页或文本链接，返回正文。
+
+        Args:
+            url: http 或 https 链接
+        """
+        first = urlparse(url)
+        if first.scheme not in ("http", "https"):
+            raise ValueError("只支持 http/https 链接")
+        async with httpx.AsyncClient(timeout=30, headers={"User-Agent": "Mozilla/5.0 (PDA)"}) as c:
+            for _ in range(6):
+                async with c.stream("GET", url) as r:
+                    if r.is_redirect:
+                        url = urljoin(url, r.headers["location"])
+                        strip = lambda h: (h or "").removeprefix("www.")
+                        if strip(urlparse(url).hostname) != strip(first.hostname):
+                            return {"redirect": url, "note": "跳转到了另一个网站，需要的话请重新读取这个链接"}
+                        continue
+                    r.raise_for_status()
+                    body = b""
+                    async for chunk in r.aiter_bytes():
+                        body += chunk
+                        if len(body) > 5_000_000:
+                            raise ValueError("页面太大")
+                    text = body.decode(r.encoding or "utf-8", "replace")
+                    if "html" in r.headers.get("content-type", ""):
+                        import trafilatura
+                        text = await asyncio.to_thread(trafilatura.extract, text, include_links=True) or html.unescape(re.sub(r"<[^>]+>", " ", text))
+                    return {"url": url, "content": clip(text, 30000)}
+        raise ValueError("跳转次数太多")
+
+    async def web_search(query: str) -> dict:
+        """搜索网页，返回标题、链接和摘要。要引用细节时再用 fetch_url 读原文。
+
+        Args:
+            query: 搜索词
+        """
+        key = get_key(cfg.provider)
+        async with httpx.AsyncClient(timeout=30) as c:
+            if cfg.provider == "tavily":
+                r = await c.post("https://api.tavily.com/search", headers={"Authorization": f"Bearer {key}"}, json={"query": query, "max_results": 8})
+                pick = lambda d: [(x["title"], x["url"], x["content"]) for x in d["results"]]
+            elif cfg.provider == "brave":
+                r = await c.get("https://api.search.brave.com/res/v1/web/search", headers={"X-Subscription-Token": key or ""}, params={"q": query, "count": 8})
+                pick = lambda d: [(x["title"], x["url"], x.get("description", "")) for x in d.get("web", {}).get("results", [])]
+            else:
+                r = await c.get(cfg.url.rstrip("/") + "/search", params={"q": query, "format": "json"})
+                pick = lambda d: [(x["title"], x["url"], x.get("content", "")) for x in d["results"][:8]]
+            r.raise_for_status()
+            return {"results": [{"title": t, "url": u, "snippet": s[:500]} for t, u, s in pick(r.json())]}
+
+    return [fetch_url] + ([web_search] if cfg.provider != "none" else [])
+
+
+def custom_tools():
+    """加载 ~/.pda/tools/*.py 里的公开函数。返回 (工具, 出错信息)。"""
+    tools, errors = [], []
+    for p in sorted((HOME / "tools").glob("*.py")):
+        try:
+            spec = importlib.util.spec_from_file_location(f"pda_custom_{p.stem}", p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            tools += [f for n, f in vars(mod).items() if inspect.isfunction(f) and f.__module__ == mod.__name__ and not n.startswith("_")]
+        except Exception as e:
+            errors.append(f"{p.name}：{e}")
+    return tools, errors

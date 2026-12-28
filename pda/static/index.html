@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDA</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css">
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="app.js" defer></script></head>
+<body>
+<nav id="side">
+  <div class="drag"></div>
+  <button id="new" class="newbtn">新对话 <kbd>⌘N</kbd></button>
+  <div id="list"></div>
+  <button id="settings" class="ghost wide">设置</button>
+</nav>
+<main>
+  <header>
+    <button id="menu" class="ghost" aria-label="显示或隐藏侧栏">☰</button>
+    <div class="ttl"><b id="title">新对话</b><button id="ws" class="ghost path" title="当前文件夹"></button></div>
+    <button id="showchanges" class="ghost" hidden>改动 <span id="nchg"></span></button>
+  </header>
+  <div class="body">
+    <section id="chat"><div id="log" aria-live="polite"></div></section>
+    <aside id="changes" hidden><div class="ah"><b>改动</b><button class="ghost" id="closechg" aria-label="关闭">✕</button></div><div id="chglist"></div>
+      <p class="note">命令造成的改动不会列在这里，请用 git 查看。</p></aside>
+  </div>
+  <footer><div class="box">
+    <textarea id="input" rows="1" placeholder="说说要做什么" aria-label="输入消息"></textarea>
+    <div class="row"><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span class="sp"></span>
+      <button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
+  </div></footer>
+</main>
+<dialog id="dlg">
+  <div class="dh"><h2>设置</h2><button class="ghost" id="dclose" aria-label="关闭">✕</button></div>
+  <h3>密钥</h3><p class="note">存在系统钥匙串里，不会写进配置文件。</p><div id="keys"></div>
+  <h3>连接检查</h3><div id="checks"></div>
+  <h3>配置</h3><p class="note" id="cfgpath"></p>
+  <textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
+  <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div>
+</dialog>
+<dialog id="pick"><h3>用哪个文件夹？</h3><p class="note">填完整路径。助手只能读写这个文件夹。</p><input id="pickv" aria-label="文件夹路径"><div class="row"><span id="pickmsg" class="msg"></span><span class="sp"></span><button id="pickno">取消</button><button id="pickok" class="pri">确定</button></div></dialog>
+<div id="toast" role="status"></div>
+</body></html>

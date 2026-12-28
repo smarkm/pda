@@ -1,0 +1,118 @@
+# PDA · 配置文件。改完在界面点「保存」即可生效，不用重启。
+
+# 默认工作文件夹，助手产出的文件放这里。新建对话时可以换成别的文件夹。
+workspace: ~/PDA/workspace
+
+default_model: local
+default_assistant: general
+
+# ---------- 模型 ----------
+# model 用 LiteLLM 的写法：<厂商>/<模型名>。Gemini 写 gemini/<模型名>，会走 ADK 原生接口。
+# key 是在「设置 → 密钥」里存的名字；真正的密钥在系统钥匙串，不写进这个文件。
+# context 是给它用的上下文长度，快满时会自动把旧对话压缩成摘要。
+models:
+  - id: local
+    name: 本地 GLM
+    model: ollama_chat/glm-4.7-flash
+    api_base: http://studio.local:11434
+    context: 32768            # 同时会作为 Ollama 的 num_ctx
+  - id: deepseek
+    name: DeepSeek
+    model: deepseek/deepseek-chat
+    key: deepseek
+    context: 64000
+  - id: claude
+    name: Claude Sonnet
+    model: anthropic/claude-sonnet-5-6
+    key: anthropic
+    context: 150000
+  - id: gemini
+    name: Gemini Flash
+    model: gemini/gemini-flash-latest
+    key: gemini
+    context: 200000
+  # 任何 OpenAI 兼容接口：
+  # - id: other
+  #   name: 我的接口
+  #   model: openai/模型名
+  #   api_base: https://example.com/v1
+  #   key: other
+  #   context: 64000
+
+# ---------- 助手 ----------
+# 每个助手 = 提示词 + 能用的工具（可选：固定用某个模型）
+# 工具组：files 文件、shell 命令、web 查资料、skills 技能、custom 自己写的工具、mcp:<名字>
+assistants:
+  - id: general
+    name: 通用
+    tools: [files, shell, web, skills, custom]
+    instruction: 你是用户的个人助手。能直接动手做的就做完，不要只给建议。
+  - id: code
+    name: 写代码
+    tools: [files, shell, web, skills, custom]
+    instruction: |
+      你是编程助手。先读相关代码再改；尽量小改，沿用项目已有写法。
+      改完运行项目自己的检查或测试，并如实报告结果。
+      项目根目录有 AGENTS.md 或 CLAUDE.md 时先读它。
+  - id: writer
+    name: 写稿
+    tools: [files, web, skills, custom]
+    instruction: |
+      你是写稿助手。用自然、具体的中文，少用套话。
+      事实和数字要有来源；没查到就说没查到。长稿保存成 Markdown 文件。
+  - id: video
+    name: 出片
+    tools: [files, web, custom, "mcp:films"]
+    instruction: |
+      你用 Films帮用户出片。第一次操作前先看它的使用指南。
+      先把分镜给用户过目，得到同意再开始生成。
+
+# ---------- MCP ----------
+# 默认从 Claude 桌面版的配置里读取 films 的启动方式。没找到的话，按下面注释手动写。
+mcp:
+  films:
+    import_from: claude_desktop
+  # 例子：
+  # something:
+  #   command: npx
+  #   args: ["-y", "some-mcp-server"]
+  # remote:
+  #   url: http://127.0.0.1:9000/mcp
+
+# ---------- 权限 ----------
+# auto 直接执行；ask 先问我；deny 禁止。没写到的工具一律 ask。
+# MCP 工具名是 <服务>_<工具>，支持 * 通配，从上到下第一条匹配的生效。
+permissions:
+  list_files: auto
+  read_file: auto             # .env、私钥这类文件即使是 auto 也会问
+  search_files: auto
+  web_search: auto
+  list_skills: auto
+  load_skill: auto
+  load_skill_resource: auto
+  films_get_*: auto
+  films_list_*: auto
+  films_validate_*: auto
+  "*": ask
+
+shell:
+  timeout: 300
+  sandbox: true               # 仅 macOS：命令只能写当前文件夹和临时目录
+  network: true               # 沙箱里的命令能不能联网
+
+# ---------- 搜索 ----------
+# provider: tavily / brave（密钥存成同名），或 searxng（填 url）。none 表示不启用搜索，仍可读网页。
+search:
+  provider: none
+  # url: http://127.0.0.1:8080
+
+# ---------- 定时任务 ----------
+# 应用开着时才会跑；当天错过了时间，打开后会补跑一次。需要确认的操作会停下来等你。
+tasks: []
+  # - name: 每日 AI 简报
+  #   at: "08:30"
+  #   days: [1, 2, 3, 4, 5]     # 周一是 1；不写就是每天
+  #   assistant: writer
+  #   prompt: 整理今天的 AI 新闻简报，存成 Markdown。
+
+max_steps: 60                 # 一次回复里最多调用几次模型，防止死循环
