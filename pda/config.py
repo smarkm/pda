@@ -1,10 +1,11 @@
 """配置、密钥和数据目录。"""
 import fnmatch, json, os
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any, Literal, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 HOME = Path(os.environ.get("PDA_HOME", Path.home() / ".pda")).expanduser()
 REPO = Path(__file__).resolve().parents[1]
@@ -16,6 +17,15 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def known_kind(model: str) -> bool:
+    """开头是不是 LiteLLM 认识的类型。mlx-community/… 这种是模型名自己带的斜杠，不算。"""
+    kind, slash, _ = model.partition("/")
+    if not slash or kind in ("openai", "ollama", "ollama_chat"):
+        return bool(slash)
+    import litellm
+    return kind in {getattr(p, "value", p) for p in litellm.provider_list}
+
+
 class Model(Strict):
     id: str = Field(pattern=r"^[\w.-]+$")
     name: str
@@ -24,6 +34,21 @@ class Model(Strict):
     key: Optional[str] = None
     context: int = Field(32768, ge=4096)
     options: dict[str, Any] = {}
+
+    @model_validator(mode="after")
+    def spelling(self):
+        if self.api_base and not known_kind(self.model):       # 漏写类型：11434 是 Ollama 的端口，其余按 OpenAI 兼容接口
+            self.model = ("ollama_chat/" if ":11434" in self.api_base else "openai/") + self.model
+        kind, _, name = self.model.partition("/")
+        if not kind or not name:
+            raise ValueError(f"「{self.name}」的 model 要写成 类型/模型名。Ollama 写 ollama_chat/{self.model}，MLX-LM 等 OpenAI 兼容接口写 openai/{self.model}")
+        if self.api_base:
+            u = urlparse(self.api_base)
+            if u.scheme not in ("http", "https") or not u.hostname:
+                raise ValueError(f"「{self.name}」的 api_base 要以 http:// 开头，例如 http://studio:8080/v1")
+            if kind == "openai" and u.path in ("", "/"):
+                self.api_base = self.api_base.rstrip("/") + "/v1"      # 漏写 /v1 时补上
+        return self
 
 
 class Assistant(Strict):
@@ -136,7 +161,7 @@ def parse(text: str) -> Config:
 
 
 def init_home():
-    for d in (HOME, HOME / "skills", HOME / "tools"):
+    for d in (HOME, HOME / "skills", HOME / "tools", HOME / "panels"):
         d.mkdir(parents=True, exist_ok=True)
     if not CONFIG.exists():
         CONFIG.write_text((Path(__file__).parent / "default_config.yaml").read_text("utf-8"), "utf-8")
@@ -144,6 +169,20 @@ def init_home():
 
 def load() -> Config:
     return parse(CONFIG.read_text("utf-8"))
+
+
+def load_or_default() -> tuple[Config, str]:
+    """启动时用：配置写错了也要能打开界面去改，先用默认配置顶上。返回 (配置, 出错说明)。"""
+    try:
+        return load(), ""
+    except Exception as e:
+        return parse((Path(__file__).parent / "default_config.yaml").read_text("utf-8")), problems(e)
+
+
+def problems(e: Exception) -> str:
+    if isinstance(e, ValidationError):
+        return "\n".join(i["msg"].removeprefix("Value error, ") if i["type"] == "value_error" else f"{'.'.join(map(str, i['loc']))}：{i['msg']}" for i in e.errors())
+    return str(e)
 
 
 def save(text: str) -> Config:

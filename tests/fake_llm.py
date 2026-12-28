@@ -14,6 +14,12 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/v1/models": return self.reply({"data": [{"id": x} for x in ("fake", "fake-big", "text-embedding-1")]})
+        if self.path == "/num": return self.reply({"v": "5"})
+        if self.path == "/count": H.n = getattr(H, "n", 4) + 1; return self.reply({"v": str(H.n)})
+        if self.path == "/api/ps": return self.reply({"models": [{"name": "glm-4.7-flash:latest", "size_vram": 19 * 1024 ** 3}]})
+        if self.path == "/rss":
+            out = "<rss><channel><title>源</title><item><title>AI 新闻</title><link>https://a.com/1</link><pubDate>Tue, 29 Dec 2026 08:00:00 GMT</pubDate></item><item><title>体育</title><link>https://a.com/2</link></item></channel></rss>".encode()
+            self.send_response(200); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out); return
         if self.path == "/api/tags": return self.reply({"models": [{"name": x} for x in ("glm-4.7-flash:latest", "qwen3:8b", "gemma:2b", "bge-m3:latest")]})
         self.reply({}, 404)
 
@@ -30,6 +36,8 @@ class H(BaseHTTPRequestHandler):
         found = re.search(r"\[\[(.*)\]\]", text(msgs[i]), re.S)
         steps = json.loads("[" + found[1] + "]") if found else ["好的"]
         n = sum(m["role"] == "assistant" for m in msgs[i + 1:])
+        if found and "__die__" in steps:             # 像 mlx-lm 内存不够时那样：先回 200，处理到一半整个退出
+            self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers(); self.wfile.write(b": keepalive 2048/17442\n\n"); return
         step = steps[min(n, len(steps) - 1)]
         if isinstance(step, str):
             deltas = [{"role": "assistant", "content": c} for c in re.findall(r"[\s\S]{1,8}", step)]

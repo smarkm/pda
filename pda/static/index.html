@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
   <button id="new" class="newbtn">新对话 <kbd>⌘N</kbd></button>
+  <button id="dashbtn" class="ghost wide">看板</button>
   <button id="scheds" class="ghost wide">定时任务</button>
   <div id="list"></div>
   <button id="settings" class="ghost wide">设置</button>
@@ -19,6 +20,7 @@
     <button id="showpanel" class="ghost" aria-label="打开或收起右侧面板" title="文件和改动（⌘⇧E）"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2.5"/><path d="M11 3v12"/></svg></button>
   </header>
   <div class="body">
+    <section id="dash" aria-label="看板" hidden><div class="dtop"><div id="boards"></div><span class="sp"></span><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div><div id="grid"></div></section>
     <div class="col"><section id="chat"><div id="log" aria-live="polite"></div></section>
   <footer><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
     <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
@@ -40,14 +42,16 @@
     <div id="tviews"></div>
   </section>
 </main>
-<dialog id="dlg">
-  <div class="dh"><h2>设置</h2><button class="ghost" id="dclose" aria-label="关闭">✕</button></div>
-  <h3>密钥</h3><p class="note">存在系统钥匙串里，不会写进配置文件。</p><div id="keys"></div>
-  <h3>模型</h3><p class="note">勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。</p><div id="sources"></div>
-  <h3>工具服务</h3><div id="checks"></div>
-  <h3>配置</h3><p class="note" id="cfgpath"></p>
-  <textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
-  <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div>
+<dialog id="dlg" aria-label="设置">
+  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="config">配置文件</button></nav>
+  <div id="setmain"><header><div><h2 id="settitle"></h2><p class="note" id="setnote"></p></div><button class="ghost" id="dclose" aria-label="关闭">✕</button></header>
+    <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div></section>
+    <section data-page="models" hidden><div id="sources"></div></section>
+    <section data-page="keys" hidden><div id="keys"></div></section>
+    <section data-page="app" hidden><div id="ablist"></div></section>
+    <section data-page="config" hidden><textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
+      <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div></section>
+  </div>
 </dialog>
 <div id="addpop" popover></div><div id="menupop" popover></div>
 <dialog id="ask1" class="small"><form><h3 id="ask1t"></h3><input id="ask1v" class="field" maxlength="80" aria-labelledby="ask1t"><div class="row end"><button type="button" id="ask1no">取消</button><button class="pri">确定</button></div></form></dialog>
@@ -59,6 +63,14 @@
   <div class="two"><label>助手<select id="pas" class="field"></select></label><label>模型<select id="pmo" class="field"></select></label></div>
   <p class="note">文件夹、助手和模型对新对话生效；项目说明对所有对话立即生效。</p>
   <div class="row end"><span id="pmsg" class="msg"></span><span class="sp"></span><button id="pno">取消</button><button id="pyes" class="pri">保存</button></div>
+</dialog>
+<dialog id="paneldlg" class="form">
+  <div id="ptypes"><div class="dh"><h2>添加面板</h2><button class="ghost" id="ptx" aria-label="关闭">✕</button></div><div id="ptlist"></div></div>
+  <form id="pform" hidden><h2 id="pft"></h2><p class="note" id="pfnote"></p>
+    <label>标题<input id="pftitle" class="field" maxlength="60"></label><div id="pfbody"></div>
+    <div class="two"><label>分组<input id="pfboard" class="field" maxlength="30" list="pfboards" placeholder="不填就放在「全部」"><datalist id="pfboards"></datalist></label><label id="pfeveryl">多久更新一次<select id="pfevery" class="field"><option value="5">5 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="360">6 小时</option><option value="1440">1 天</option></select></label></div>
+    <div class="two"><label>宽度<select id="pfw" class="field"><option value="1">1 栏</option><option value="2">2 栏</option><option value="3">3 栏</option><option value="4">4 栏</option></select></label><label>高度<select id="pfh" class="field"><option value="auto">跟随内容</option><option value="s">矮</option><option value="m">中</option><option value="l">高</option></select></label></div>
+    <div class="row end"><span id="pfmsg" class="msg"></span><span class="sp"></span><button type="button" id="pfno">取消</button><button class="pri" id="pfyes">保存</button></div></form>
 </dialog>
 <dialog id="scheddlg" class="form">
   <div id="schedhome"><div class="dh"><h2>定时任务</h2><button class="ghost" id="schedx" aria-label="关闭">✕</button></div>

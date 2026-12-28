@@ -14,7 +14,7 @@ from .config import HOME, get_key
 LIMIT = 16000
 SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".DS_Store", ".tmp"}
 SCRATCH, MARK = ".tmp", "# PDA 的临时文件，可以整个删掉\n*\n"
-SENSITIVE = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc", "*credentials*", "*secret*")
+SENSITIVE = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc", "*credentials*", "*secret*", "google-analytics*.json")
 
 
 def clip(text: str, limit=LIMIT) -> str:
@@ -236,7 +236,7 @@ def sandbox_profile(roots: Roots, network: bool) -> str:
     home = Path.home().resolve()
     q = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
     writable = ["/private/tmp", "/private/var/folders", home / ".cache", home / ".npm", home / "Library/Caches"]
-    hidden = [home / ".ssh", home / ".aws", home / ".gnupg", home / "Library/Keychains", HOME.resolve() / "app.db", HOME.resolve() / "adk.db"]
+    hidden = [home / ".ssh", home / ".aws", home / ".gnupg", home / "Library/Keychains", HOME.resolve() / "app.db", HOME.resolve() / "adk.db", HOME.resolve() / "google-analytics.json"]
     return "\n".join([
         "(version 1)", "(allow default)", "(deny file-write*)",
         "(allow file-write* " + " ".join(f"(subpath {q(p)})" for p in writable) + ' (regex #"^/dev/"))',

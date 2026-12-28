@@ -245,6 +245,152 @@ def test_big_sheet_is_paged(tmp_path):
     assert asyncio.run(read("a.xlsx", start_line=n + 1))["content"].startswith(f"{n + 1}\t服务{n}\t")
 
 
+def test_panels(tmp_path):
+    from pda import panels
+    rss = b"""<?xml version="1.0"?><rss><channel><title>S</title><item><title>AI &amp; jobs</title><link>https://a.com/1</link><pubDate>Tue, 29 Dec 2026 08:00:00 GMT</pubDate></item><item><title>x</title><link>javascript:alert(1)</link></item></channel></rss>"""
+    r = panels.parse_feed(rss, "https://a.com/f"); assert r[0]["title"] == "AI & jobs" and r[0]["time"] and r[1]["url"] == ""
+    atom = b"""<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><entry><title>t</title><link href="/p"/><updated>2026-12-29T00:00:00Z</updated></entry></feed>"""
+    assert panels.parse_feed(atom, "https://b.com/f")[0]["url"] == "https://b.com/p"
+    with pytest.raises(ValueError): panels.parse_feed(b"<html><body>no</body></html>", "https://a.com")
+    assert panels.dig({"a": [{"b": 3}]}, "a[0].b") == 3
+    config.init_home()
+    (config.HOME / "panels/ga.py").write_text("def visits():\n    return {'metrics': [{'label': '访问', 'value': 12}]}\ndef bad():\n    return 3\n")
+    async def go(e, sid):
+        add = lambda **k: e.store.insert("panels", **{**dict(title="t", board="", every=60, width=1, height="m", pos=1, data=None), **k})
+        fresh = lambda p: e.panel_view(e.store.row("panels", p["id"]))
+        m = add(type="metric", config={"url": URL.removesuffix("/v1") + "/api/tags", "fields": "名字 = models[0].name\n长度 = models[9].name"}); await e.refresh_panel(m); assert "models[9]" in fresh(m)["error"]
+        m = add(type="metric", config={"url": URL.removesuffix("/v1") + "/num", "fields": "值 = v | USD"}); await e.refresh_panel(m); await e.refresh_panel(e.store.row("panels", m["id"]))
+        v = fresh(m); assert v["data"]["metrics"][0]["value"] == 5 and v["data"]["metrics"][0]["unit"] == "USD" and len(v["data"]["metrics"][0]["trend"]) == 2 and "history" not in v["data"]
+        k = add(type="metric", config={"url": URL, "headers": "Authorization: Bearer {key:none-such}", "fields": "a=b"}); await e.refresh_panel(k); assert "密钥 none-such" in fresh(k)["error"]
+        f = add(type="feed", config={"urls": URL.removesuffix("/v1") + "/rss\nhttp://127.0.0.1:9/x", "filter": "ai"}); await e.refresh_panel(f); v = fresh(f); assert [x["title"] for x in v["data"]["items"]] == ["AI 新闻"] and "没取到" in v["data"]["warning"]
+        g = add(type="script", config={"script": "ga.visits"}); await e.refresh_panel(g); assert fresh(g)["data"]["metrics"][0]["value"] == 12
+        b = add(type="script", config={"script": "ga.bad"}); await e.refresh_panel(b); assert "返回" in fresh(b)["error"]
+        s = add(type="system", config={}); await e.refresh_panel(s); assert {"CPU", "内存"} <= {x["label"] for x in fresh(s)["data"]["metrics"]}
+        assert list(e.model_servers()) == [URL.removesuffix("/v1")]
+        s = add(type="system", config={"show": ["swap", "net", "battery", "top"], "hosts": URL.removesuffix("/v1") + "\nhttp://127.0.0.1:9"}); await e.refresh_panel(s); v = fresh(s)
+        assert not v["error"], v["error"]
+        assert [x["label"] for x in v["data"]["metrics"]] == ["交换内存", "下载", "上传", "电池"] and any(x["title"].startswith("glm") for x in v["data"]["items"]) and v["data"]["items"][-1]["state"] == "bad"
+        for bad in ({"show": ["rm"]}, {"seconds": 1}, {"hosts": "studio:11434"}):
+            with pytest.raises(ValueError): panels.validate("system", bad)
+        t = e.save_schedule(None, dict(name="报", prompt='x [["## 今日要点"]]', project=None, assistant=None, model=None, kind="days", at="08:30", days=[1], every=None, allow=[], enabled=1))
+        p = add(type="schedule", config={"schedule": t["id"]}); assert "还没有结果" in fresh(p)["data"]["markdown"]
+        ses = e.start_schedule(t); await e.runs[ses["id"]].task; assert fresh(p)["data"]["markdown"] == "## 今日要点"
+        e.store.q("DELETE FROM panels"); e.store.q("DELETE FROM schedules")
+    run(go, tmp_path)
+
+
+def test_server_dies_midway(tmp_path):
+    async def go(e, sid):
+        ev, _ = await turn(e, sid, "__die__")
+        assert [x["text"] for x in ev if x["type"] == "notice"] == ["模型没有给出文字回复。"]      # 服务还在、内容也不长
+        real, e.why_empty = e.why_empty, lambda m, size: real(m.model_copy(update={"api_base": "http://127.0.0.1:9/v1"}), size)
+        (tmp_path / "big.txt").write_text("内容" * 9000)
+        await turn(e, sid, call("read_file", path="big.txt"), "读完了")
+        ev, _ = await turn(e, sid, "__die__")
+        note = [x["text"] for x in ev if x["type"] == "notice"][-1]
+        assert "中途断开" in note and "127.0.0.1:9" in note and "对话内容 1." in note and "新建一个对话" in note, note
+        ev, _ = await turn(e, sid, "好"); assert ev[-1]["status"] == "ok"
+    run(go, tmp_path)
+
+
+def test_abilities(tmp_path):
+    from pda import abilities
+    config.init_home(); c = config.parse((Path(config.__file__).parent / "default_config.yaml").read_text())
+    got = lambda off=(): {x["name"]: x for g in abilities.listing(c, off)["groups"] for x in g["items"]}
+    a = got(); assert a["读文件"]["mode"] == "auto" and a["写和改文件"]["mode"] == "ask" and "搜索服务" in a["搜索网络"]["broken"] and a["films"]["mode"] == "mixed" and a["films"]["who"] == ["出片"]
+    assert "写稿" not in a["执行命令"]["who"] and a["读文件"]["who"] == [] and not got({"write_file"})["写和改文件"]["on"]
+    names = {f.__name__ for f in tools.file_tools(None, None) + tools.shell_tools(None, c.shell) + tools.web_tools(config.Search(provider="tavily"))}
+    assert names == {n for _, _, ns, _ in abilities.BASIC for n in ns}              # 以后加了工具，这里会提醒补上说明
+    c.permissions = {"edit_file": "deny", "*": "ask"}; c.search.provider = "searxng"; c.search.url = "http://x"; a = got()
+    assert a["写和改文件"]["mode"] == "mixed" and not a["搜索网络"]["broken"] and a["films"]["mode"] == "ask"
+
+    sk, py = config.HOME / "skills" / "week-report", config.HOME / "tools" / "zz_ab.py"
+    sk.mkdir(parents=True); (sk / "SKILL.md").write_text("---\nname: week-report\ndescription: 做周报\n---\n正文"); py.write_text('def zz_hi() -> str:\n    """打招呼"""\n    return "hi"\n')
+    async def go(e, sid):
+        async def sent(): ev, _ = await turn(e, sid, call("list_skills"), "好"); return {t["function"]["name"] for t in fake_llm.requests[-1]["tools"]}, json.dumps(results(ev), ensure_ascii=False)
+        n, body = await sent(); assert {"write_file", "edit_file", "zz_hi", "load_skill"} <= n and "week-report" in body
+        for id in ("write_file", "tool:zz_hi", "skill:week-report"): e.switch(id, False)
+        n, body = await sent(); assert "read_file" in n and not {"write_file", "edit_file", "zz_hi"} & n and "week-report" not in body       # 关掉的真的不给模型
+        e.switch("write_file", True); n, _ = await sent(); assert {"write_file", "edit_file"} <= n and "zz_hi" not in n
+        for id in ("tool:zz_hi", "skill:week-report"): e.switch(id, True)
+    try: run(go, tmp_path)
+    finally: import shutil; shutil.rmtree(sk); py.unlink()
+
+
+def test_unreachable(tmp_path):
+    root = URL.removesuffix("/v1")
+    async def go(e, sid):
+        assert set(await e.unreachable()) == {"off1", "off2"}                # 正常的和云端的都不在里面
+    run(go, tmp_path, models=[{"id": "local", "name": "a", "model": "openai/fake", "api_base": URL}, {"id": "ol", "name": "b", "model": "ollama_chat/x", "api_base": root},
+        {"id": "off1", "name": "c", "model": "openai/x", "api_base": "http://127.0.0.1:9/v1"}, {"id": "off2", "name": "d", "model": "ollama_chat/x", "api_base": "http://127.0.0.1:9"},
+        {"id": "cloud", "name": "e", "model": "deepseek/x", "key": "k"}])
+
+
+def test_model_server_kinds():
+    import httpx
+    from pda import panels
+    assert {panels.server_root(b) for b in ("http://studio:8080", "http://studio:8080/", "http://studio:8080/v1", " http://studio:8080/v1/ ")} == {"http://studio:8080"}
+    def probe(base, serve):
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as h: return (await panels.model_server(h, base, "MLX-LM"))[0]
+        return asyncio.run(go())
+    R = httpx.Response
+    mlx = lambda health: lambda q: {"/health": R(health, json={}), "/v1/models": R(200, json={"data": [1, 2]})}.get(q.url.path, R(404))
+    assert probe("http://studio:8080/v1", mlx(200)) == {"title": "MLX-LM", "note": "studio:8080", "state": "ok", "tip": "正常运行，2 个模型可用"} == probe("http://studio:8080", mlx(404))
+    assert probe("http://studio:8080/v1", mlx(503))["state"] == "wait"
+    assert probe("http://x:1", lambda q: R(404)) == {"title": "MLX-LM", "note": "x:1 · 没连上", "state": "bad", "tip": "没连上：地址不存在"}
+    assert probe("http://studio.local:11434/v1", lambda q: R(200, json={"models": []}))["state"] == "idle"
+    assert "看不懂" in probe("http://x", lambda q: R(200, text="<html>"))["tip"]
+
+
+def test_market(monkeypatch):
+    from pda import panels
+    import httpx
+    calls = []
+    def serve(req):
+        u = str(req.url); calls.append(u)
+        if "currency-api@latest" in u: return httpx.Response(200, json={"date": "2026-12-29", "usd": {"myr": 4.0, "cny": 8.0, "xau": 1 / 3110.34768}})
+        if "currency-api@2026.12.28" in u: return httpx.Response(200, json={"date": "2026-12-28", "usd": {"myr": 5.0, "cny": 8.0, "xau": 1 / 3000}})
+        if "BZ=F" in u or "BZ%3DF" in u: return httpx.Response(200, json={"chart": {"result": [{"timestamp": [1798300000, 1798400000], "indicators": {"quote": [{"close": [60, 63]}]}}]}})
+        return httpx.Response(404)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(panels.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(serve), **k))
+    run_ = lambda s, old=None: asyncio.run(panels.market({"symbols": s}, old))
+    r = run_("USD/MYR\nCNY/MYR\nXAU/USD\nxau/myr/g\nBRENT\nWTI\nUSD/QQQ"); m = r["metrics"]
+    assert [round(x["value"], 4) for x in m] == [4.0, 0.5, 3110.3477, 400.0, 63.0]
+    assert round(m[0]["change"]) == -20 and round(m[4]["change"], 6) == 5 and m[3]["unit"] == "MYR/克" and "WTI" in r["warning"] and "QQQ" in r["warning"]
+    n = len(calls); run_("USD/MYR", r); assert not any("2026.12.28" in u for u in calls[n:])          # 历史不重复取
+    for bad in ("USD", "USD/MYR/g", "a b c/", "<x>/USD"):
+        with pytest.raises(ValueError): panels.validate("market", {"symbols": bad})
+    with pytest.raises(RuntimeError): run_("WTI")
+
+
+def test_google_analytics(monkeypatch):
+    import httpx
+    from pda import panels
+    found, errors = panels.scripts(); assert "google_analytics.sites" in found
+    f = found["google_analytics.sites"]; g = f.__globals__
+    with pytest.raises(RuntimeError, match="密钥文件"): f()
+    g["KEY"].write_text("{}")
+    with pytest.raises(RuntimeError, match="密钥文件不对"): f()
+    g["KEY"].unlink()
+    val = lambda *v: {"dimensionValues": [{"value": v[0]}] if len(v) > 1 else [], "metricValues": [{"value": str(v[-1])}]}
+    def serve(q):
+        u = str(q.url); assert q.headers["authorization"] == "Bearer T"
+        if "accountSummaries" in u:
+            if "pageToken" in u: return httpx.Response(200, json={"accountSummaries": [{"displayName": "B", "propertySummaries": [{"property": "properties/3", "displayName": "坏的"}]}]})
+            return httpx.Response(200, json={"nextPageToken": "n", "accountSummaries": [{"displayName": "A", "propertySummaries": [{"property": "properties/1", "displayName": "小店|官网"}, {"property": "properties/2", "displayName": "空站"}]}, {"displayName": "空账号"}]})
+        if "properties/3" in u: return httpx.Response(403, json={"error": {"message": "x"}})
+        if "properties/2" in u: return httpx.Response(200, json={})
+        if "Realtime" in u: return httpx.Response(200, json={"rows": [val(7)]})
+        assert len(json.loads(q.content)["dateRanges"]) == 3
+        return httpx.Response(200, json={"rows": [val("d30", 5678), val("today", 12), val("d7", 1234)]})
+    real = httpx.Client
+    monkeypatch.setitem(g, "_token", lambda: ("T", "a@b.c")); monkeypatch.setattr(httpx, "Client", lambda **k: real(transport=httpx.MockTransport(serve), **k))
+    r = f(); assert [m["value"] for m in r["metrics"]] == [7, 12, 1234, 5678] and "坏的：没有权限" in r["warning"]
+    rows = r["markdown"].split("\n"); assert rows[2] == "| 小店\\|官网（A） | 7 | 12 | 1,234 | 5,678 |" and "空站" in rows[3] and "| – | 0 | 0 | 0 |" in rows[3]
+
+
 def test_scratch(tmp_path):
     async def go(e, sid):
         ev, asked = await turn(e, sid, call("write_file", path=".tmp/a.py", content="print(1)"), call("run_command", command="$DATA_PYTHON .tmp/a.py && $DATA_PYTHON -c 'import pandas, xlrd'"), "完", choices=[("session",)])
@@ -307,6 +453,19 @@ def test_next_run():
     assert next_run({**day, "days": [2]}, tue) == D(2027, 1, 5, 8, 30)
     assert next_run({"kind": "hours", "every": 6}, tue) == D(2026, 12, 29, 14, 30)
     assert next_run({"kind": "once", "at": "2026-12-29T08:30"}, tue) is None
+
+
+def test_model_spelling():
+    M = lambda **k: config.Model(**{"id": "a", "name": "A", "model": "openai/x", **k})
+    with pytest.raises(ValueError, match="openai/gemma3:e4b"): M(model="gemma3:e4b")
+    assert M(model="gemma3:e4b", api_base="http://studio:8080/v1").model == "openai/gemma3:e4b" and M(model="q:8b", api_base="http://studio:11434").model == "ollama_chat/q:8b"
+    assert M(model="mlx-community/Qwen2.5-14B-Instruct-4bit", api_base="http://s:22434/v1").model == "openai/mlx-community/Qwen2.5-14B-Instruct-4bit"
+    assert M(model="hf.co/a/b:Q4", api_base="http://studio:11434").model == "ollama_chat/hf.co/a/b:Q4" and M(model="deepseek/x", api_base="https://a.com").model == "deepseek/x"
+    config.init_home(); old = config.CONFIG.read_text(); config.CONFIG.write_text("models: [")
+    c, err = config.load_or_default(); assert c.models and err; e = Engine(); assert e.cfg_error; config.CONFIG.write_text(old); assert config.load_or_default()[1] == ""
+    with pytest.raises(ValueError, match="http://"): M(api_base="studio:8080")
+    assert M(api_base="http://studio:8080").api_base == "http://studio:8080/v1" and M(api_base="http://studio:8080/x").api_base == "http://studio:8080/x"
+    assert M(model="ollama_chat/q", api_base="http://studio:11434").api_base == "http://studio:11434"
 
 
 def test_schedule_runs(tmp_path):
@@ -375,6 +534,11 @@ def test_http_guard():
         assert "sandbox" in get("raw", path="p.svg").headers["content-security-policy"] and get("raw", path="a.md").status_code == 400
         assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 400
         tools.Roots(d).prepare_scratch(); assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 200 and not (d / ".tmp").exists()
+        assert "订阅地址" in c.post("/api/panels", json={"type": "feed", "title": "a", "config": {"urls": ""}}).json()["detail"]
+        td = c.post("/api/panels", json={"type": "todo", "title": "待办"}).json(); put = lambda v: c.put(f"/api/panels/{td['id']}/color", json={"color": v}).status_code; assert [put(v) for v in ("blue", "#12ab9f", "", "red;x", "#12", "url(x)", "#a1b2c3")] == [200, 200, 200, 400, 400, 400, 200]; assert c.put(f"/api/panels/{td['id']}", json={"type": "todo", "title": "待办"}).json()["color"] == "#a1b2c3"; c.put(f"/api/panels/{td['id']}/todos", json={"todos": [{"id": 1, "text": "买菜"}]})
+        assert c.get("/api/panels").json()[0]["data"]["todos"][0]["text"] == "买菜"
+        c.put(f"/api/panels/{td['id']}", json={"type": "todo", "title": "改名"}); assert c.get("/api/panels").json()[0]["data"]["todos"]
+        assert c.delete(f"/api/panels/{td['id']}").status_code == 200
         loose = c.post("/api/sessions", json={"workspace": str(d)}).json()
         p = c.post("/api/projects", json={"name": "P", "workspace": str(d)}).json()
         assert next(x for x in c.get("/api/sessions").json() if x["id"] == loose["id"])["project"] == p["id"]

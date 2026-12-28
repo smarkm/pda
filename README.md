@@ -19,6 +19,42 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 
 一个项目绑定一个主文件夹，可以再带几个别的文件夹、一段项目说明、默认助手和模型。在项目里新建的对话会沿用这些设置，项目说明每个对话都会带上。侧栏「项目」旁的「＋」新建；对话的「⋯」里可以移进移出。
 
+### 看板
+
+侧栏「看板」：把常看的信息放到一起，可以分组；拖标题换位置，拖右下角调大小（双击让高度跟随内容），栏数随窗口宽度变化；点 ↻ 立即刷新；点 ⤢ 或双击标题把一个面板放大到整个看板区，Esc 还原；「⋯」里可以换背景颜色。待办点文字就能改，回车保存、⌥ 回车换行；粘贴多行会自动拆成多条。
+
+| 面板 | 说明 |
+|---|---|
+| 待办 | 存在本机 |
+| 新闻 / 职位 | RSS 或 Atom 订阅，可按关键词筛选 |
+| 行情 | 多种汇率、金银、原油，点选即可，带近 30 天走势。自己写：`EUR/CNY`、`XAU/MYR/g`、`WTI` |
+| 加密货币 / 自定义接口 | 从返回 JSON 的接口取数字，自动记录走势；密钥写成 `{key:名字}`，在「设置 → 密钥」里填 |
+| 算力 | 本机 CPU、GPU、内存、磁盘、网络、电池等，和 Ollama、MLX-LM 等模型服务的状态；显示哪些、多久更新都可以选 |
+| 定时任务结果 | 某个定时任务最近一次的回答 |
+| 自己写的脚本 | `~/.pda/panels/*.py` 里的函数，适合需要登录或计算的数据 |
+
+#### Google Analytics
+
+「Google Analytics」面板列出所有 GA4 网站的实时人数（最近 30 分钟），以及今天、最近 7 天、最近 30 天的访问次数。只读，准备一次即可：
+
+1. 打开 [Google Cloud Console](https://console.cloud.google.com/)，新建或选一个项目，在「API 和服务 → 库」里启用 **Google Analytics Admin API** 和 **Google Analytics Data API**。
+2. 在「IAM 和管理 → 服务账号」里新建一个服务账号（不用给角色），进入「密钥 → 添加密钥 → JSON」，会下载一个文件。
+3. 把文件放到 `~/.pda/google-analytics.json`，并限制成只有自己能读：
+
+       mv ~/Downloads/下载的文件.json ~/.pda/google-analytics.json
+       chmod 600 ~/.pda/google-analytics.json
+
+4. 复制服务账号的邮箱（`…@….iam.gserviceaccount.com`），到 [Google Analytics](https://analytics.google.com/) 的「管理 → 账号 → 账号权限管理」里添加，角色选**查看者**。有几个 GA 账号就各加一次。
+
+先在终端试一下：`.venv/bin/python -m pda.panel_scripts.google_analytics`。这个 JSON 是密钥，不要发给别人或提交到 git。
+
+脚本返回文字，或下面三种内容的任意组合：
+
+    def visits() -> dict:
+        return {"metrics": [{"label": "今日访问", "value": 1280, "unit": "次"}],
+                "items": [{"title": "热门页面", "url": "https://example.com", "note": "320 次"}],
+                "markdown": "补充说明"}
+
 ### 定时任务
 
 侧栏「定时任务」：每天、工作日、每周几、每隔几小时或只一次。每次运行会开一个新对话，跑完标成未读；Dock 图标上的数字是未读加等你确认的数量。
@@ -70,9 +106,11 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 
 正在回复或等你确认时不会重启，做完再说。新代码加载不了时继续用旧版，并提示错误。重启后「本对话都允许」要重新点。
 
-之后到「设置」里填密钥，再点「连接检查」。
+之后到「设置 → 密钥」里填密钥，再到「设置 → 模型」里看能不能连上。
 
 ## 怎么定制
+
+「设置 → 能力」列出助手能做什么：基础能力、技能、工具服务、自己写的工具。每项都能开关，关掉后所有对话都不再把它交给模型。清单按当前配置实时生成（`pda/abilities.py`）。
 
 设置和数据在 `~/.pda/`，不进 git：
 
@@ -80,6 +118,7 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 |---|---|
 | `config.yaml` | 模型、助手、权限、MCP、搜索（界面里也能改） |
 | `skills/<名字>/SKILL.md` | 技能：一套固定做法的说明，助手需要时自己读 |
+| `panels/*.py` | 看板脚本 |
 | `tools/*.py` | 自己写的工具：带类型和说明的普通 Python 函数 |
 
 默认工作文件夹是仓库里的 `workspace/`（已被 git 忽略），可在 `config.yaml` 里改。
@@ -112,6 +151,7 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
     pda/engine.py    ADK 运行、确认、定时执行
     pda/tools.py     内置工具和沙箱
     pda/config.py    配置和密钥
+    pda/panels.py    看板取数
     pda/docs.py      读 Excel、Word、PDF
     pda/schedule.py  定时任务的时间计算
     pda/files.py     文件浏览和预览

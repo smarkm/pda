@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+import httpx
 from google.adk.agents import LlmAgent
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.apps import App
@@ -18,7 +19,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import config, discover, net, schedule, tools
+from . import abilities, config, discover, net, panels, schedule, tools
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -56,6 +57,20 @@ def build_model(m: config.Model):
     return LiteLlm(model=m.model, **kw)
 
 
+def tokens(s: str) -> int:
+    """粗略估算，只用来提示用户哪部分占得多。"""
+    cjk = sum(c > "\u2e80" for c in s)
+    return int(cjk * .7 + (len(s) - cjk) / 3.6)
+
+
+def measure(req) -> dict:
+    c = req.config
+    decl = [d.model_dump_json(exclude_none=True) for t in c.tools or [] for d in getattr(t, "function_declarations", None) or []]
+    out = {"history": tokens("".join(x.model_dump_json(exclude_none=True) for x in req.contents)),
+           "tools": tokens("".join(decl)), "system": tokens(str(c.system_instruction or ""))}
+    return {**out, "total": sum(out.values())}
+
+
 def friendly(e: BaseException) -> str:
     if isinstance(e, BaseExceptionGroup):
         e = e.exceptions[0]
@@ -77,7 +92,7 @@ class Run:
 class Engine:
     def __init__(self):
         config.init_home()
-        self.cfg = config.load()
+        self.cfg, self.cfg_error = config.load_or_default()
         self.apply_proxy()
         self.store = Store()
         self.adk_sessions = DatabaseSessionService(db_url=f"sqlite+aiosqlite:///{config.HOME / 'adk.db'}")
@@ -87,6 +102,7 @@ class Engine:
         self.toolsets: dict[str, tuple] = {}
         self.mcp_lock = asyncio.Lock()
         self.import_tasks()
+        self.refreshing: set[str] = set()
 
     # ---- 推送 ----
     def emit(self, sid, data, save=True):
@@ -118,6 +134,8 @@ class Engine:
 
     async def detect(self, m):
         found = await discover.discover(m)
+        if m.model == "openai/default_model":           # MLX-LM：启动时 --model 指定的那个，列表里不会单独写出来
+            found = [{"name": "default_model", "label": "启动时指定的模型", "tools": None, "context": None}, *found]
         self.store.put("models:" + m.id, found)
         return self.found(m)
 
@@ -133,6 +151,13 @@ class Engine:
     def default_model(self):
         last = self.store.get("last_model")
         return last if last and self.cfg.get_model(last) else self.cfg.default_model
+
+    # ---- 能力开关（设置 → 能力），对所有对话生效 ----
+    def disabled(self) -> set:
+        return set(self.store.get("disabled", []))
+
+    def switch(self, id, on):
+        self.store.put("disabled", sorted(self.disabled() - {id} if on else self.disabled() | {id}))
 
     # ---- 工具 ----
     async def mcp_toolset(self, name):
@@ -170,7 +195,7 @@ class Engine:
             diff = tools.make_diff(rel, (before or b"").decode("utf-8", "replace"), after.decode("utf-8"))
             self.emit(sid, {"type": "change", "id": cid, "path": rel, "new": before is None, "diff": tools.clip(diff, 60000)})
 
-        out = []
+        out, off = [], self.disabled()
         chosen = run.session["tools"]
         for g in assistant.tools if chosen is None else self.cfg.known_tools(chosen):
             if g == "files":
@@ -186,18 +211,18 @@ class Engine:
                     self.emit(sid, {"type": "notice", "text": f"自定义工具加载失败，已跳过。{e}"})
             elif g == "skills":
                 folder, bad = config.HOME / "skills", []
-                names = list_skills_in_dir(folder, on_error=lambda n, e: bad.append(n))
+                names = [n for n in list_skills_in_dir(folder, on_error=lambda n, e: bad.append(n)) if "skill:" + n not in off]
                 if names:
                     out.append(SkillToolset(skills=[load_skill_from_dir(folder / n) for n in names]))
                 if bad:
                     self.emit(sid, {"type": "notice", "text": "这些技能格式不对，已跳过：" + "、".join(bad)})
-            else:
+            elif g not in off:
                 name = g[4:]
                 try:
                     out.append(await self.mcp_toolset(name))
                 except Exception as e:
                     self.emit(sid, {"type": "notice", "text": f"{name} 没连上，这次先不用它。{friendly(e)}"})
-        return out
+        return [t for t in out if not hasattr(t, "__name__") or abilities.tool_id(t.__name__) not in off]
 
     # ---- 执行前确认 ----
     def scope(self, run, name, args):
@@ -333,6 +358,10 @@ class Engine:
         agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: prompt,   # 用函数，避免花括号被当成变量
                          tools=await self.build_tools(run, a, m.context), before_tool_callback=before_tool,
                          after_tool_callback=after_tool, on_tool_error_callback=tool_error)
+        size = {}
+        def before_model(callback_context, llm_request):
+            size.update(measure(llm_request))
+        agent.before_model_callback = before_model
         app = App(name=APP, root_agent=agent, events_compaction_config=EventsCompactionConfig(
             token_threshold=int(m.context * 0.7), event_retention_size=12))
         runner = Runner(app=app, session_service=self.adk_sessions, auto_create_session=True)
@@ -352,7 +381,26 @@ class Engine:
                 said = True
                 self.emit(sid, {"type": "assistant", "text": answer, "model": m.name})
         if not said:
-            self.emit(sid, {"type": "notice", "text": "模型没有给出文字回复"})
+            self.emit(sid, {"type": "notice", "text": await self.why_empty(m, size)})
+
+    async def why_empty(self, m, size):
+        """流式回复里服务突然退出，看起来和「回答为空」一样，要再问一次服务才能分清。"""
+        text = "模型没有给出文字回复。"
+        if discover.is_local(m):
+            root = panels.server_root(m.api_base or "http://localhost:11434")
+            try:
+                async with httpx.AsyncClient(timeout=8) as http:
+                    await http.get(root + "/v1/models")
+            except httpx.HTTPError:
+                text = f"模型服务中途断开了，现在也连不上（{urlparse(root).netloc}）。常见原因是那台电脑内存不够，服务自己退出了，需要重新启动它。"
+        if size.get("total", 0) > 6000:
+            k = lambda n: f"{n / 10000:.1f} 万" if n >= 10000 else f"{n} "
+            text += f"\n这次发给模型的内容约 {k(size['total'])} token：对话内容 {k(size['history'])}、工具说明 {k(size['tools'])}、助手和技能说明 {k(size['system'])}。"
+            if size["history"] > size["total"] / 2:
+                text += "新建一个对话会轻很多。"
+            elif size["tools"] > size["total"] / 2:
+                text += "在对话的「工具」里关掉用不到的，会轻很多。"
+        return text
 
     # ---- 撤销 ----
     def revert(self, change_id):
@@ -431,6 +479,73 @@ class Engine:
             except Exception:
                 log.exception("scheduler")
             await asyncio.sleep(15)
+
+    # ---- 看板 ----
+    def model_servers(self) -> dict:
+        """配置里自己搭的模型服务（Ollama、MLX-LM 等）：{地址: 名字}"""
+        out = {}
+        for m in self.cfg.models:
+            if discover.is_local(m):
+                out.setdefault(panels.server_root(m.api_base or "http://localhost:11434"), m.name)
+        return out
+
+    async def unreachable(self) -> dict:
+        """现在连不上的模型服务：{模型来源 id: 原因}。只看自己搭的服务，云端的不查。"""
+        async def probe(http, root):
+            for wait in (1, 0):                              # 偶尔一次超时不算
+                got = (await panels.model_server(http, root, ""))[0]
+                if got["state"] != "bad":
+                    return None
+                await asyncio.sleep(wait)
+            return got["tip"]
+        roots = list(self.model_servers())
+        async with httpx.AsyncClient(timeout=12) as http:
+            bad = dict(zip(roots, await asyncio.gather(*(probe(http, r) for r in roots))))
+        return {m.id: tip for m in self.cfg.models if discover.is_local(m) and (tip := bad.get(panels.server_root(m.api_base or "http://localhost:11434")))}
+
+    async def refresh_panel(self, p):
+        if p["id"] in self.refreshing or p["type"] in ("todo", "schedule"):
+            return
+        self.refreshing.add(p["id"])
+        try:
+            if p["type"] == "system":
+                hide = {panels.server_root(b) for b in p["config"].get("hide", [])}
+                bases = {b: n for b, n in self.model_servers().items() if b not in hide}
+                for b in panels.lines(p["config"].get("hosts")):
+                    bases.setdefault(panels.server_root(b), "模型服务")
+                data = await panels.system(p["config"], p["data"], bases)
+            else:
+                data = await getattr(panels, p["type"])(p["config"], p["data"])
+            self.store.update("panels", p["id"], data=data, updated=time.time(), error=None)
+        except Exception as e:
+            # 保留上次的数据，只标出这次没更新成功
+            self.store.update("panels", p["id"], updated=time.time(), error=panels.explain(e))
+        finally:
+            self.refreshing.discard(p["id"])
+
+    def panel_view(self, p):
+        """给界面的样子：定时任务面板的内容取自那个任务最近一次跑完的回答。"""
+        data = {k: v for k, v in (p["data"] or {}).items() if k != "history"}
+        if p["type"] == "schedule":
+            s = self.store.row("schedules", p["config"].get("schedule"))
+            if not s:
+                return {**p, "data": {}, "error": "这个定时任务已经删除"}
+            p = {**p, "busy": s["last_session"] in self.runs}
+            for ses in self.store.q("SELECT id, updated FROM sessions WHERE task=? ORDER BY created DESC LIMIT 10", s["id"]):
+                if ses["id"] in self.runs:
+                    continue
+                said = [e["text"] for e in self.store.events(ses["id"]) if e["type"] == "assistant"]
+                if said:
+                    return {**p, "data": {"markdown": said[-1], "session": ses["id"]}, "updated": ses["updated"], "error": s["error"]}
+            return {**p, "data": {"markdown": "还没有结果。到「定时任务」里点「运行一次」就能看到。"}, "error": s["error"]}
+        return {**p, "data": data, "busy": p["id"] in self.refreshing}
+
+    async def panel_loop(self):
+        while True:
+            now = time.time()
+            due = [p for p in self.store.rows("panels") if p["type"] not in ("todo", "schedule", "system") and now - (p["updated"] or 0) >= (p["every"] or 60) * 60]
+            await asyncio.gather(*map(self.refresh_panel, due), return_exceptions=True)
+            await asyncio.sleep(20)
 
     def delete_project(self, id):
         self.store.q("UPDATE sessions SET project=NULL WHERE project=?", id)

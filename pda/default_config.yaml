@@ -31,6 +31,12 @@ models:
     model: gemini/gemini-flash-latest
     key: gemini
     context: 200000
+  # MLX-LM（mlx_lm.server）。default_model 就是启动时 --model 指定的那个：
+  # - id: mlx
+  #   name: MLX-LM
+  #   model: openai/default_model
+  #   api_base: http://127.0.0.1:8080/v1
+  #   context: 32768
   # 任何 OpenAI 兼容接口：
   # - id: other
   #   name: 我的接口

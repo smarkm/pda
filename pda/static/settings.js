@@ -1,0 +1,92 @@
+// 设置：左边分类，右边一页。
+(() => {
+  const $ = s => document.querySelector(s), dlg = $('#dlg'), { el, api, guard, toast, desk, loadInfo } = window.pda, info = () => window.pda.info();
+  const MODES = { auto: '自动', ask: '先问你', deny: '已禁止', mixed: '部分先问你' };
+  const svg = d => `<svg viewBox="0 0 20 20" aria-hidden="true">${d}</svg>`;
+  const ICONS = {
+    ability: '<path d="M11 2.5L4.5 11H10l-1 6.5L15.5 9H10z"/>', models: '<rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2.5V5m4-2.5V5M8 15v2.5m4-2.5v2.5M2.5 8H5m-2.5 4H5m10-4h2.5M15 12h2.5"/>',
+    keys: '<circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17.5v3M14.5 10v2.5"/>', app: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>',
+    config: '<path d="M5 2.5h7l3.5 3.5v11.5H5zM8 10.5h5M8 13.5h5"/>',
+    read_file: '<path d="M5 2.5h7l3.5 3.5v11.5H5zM8 9h5M8 12h5"/>', list_files: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>', write_file: '<path d="M4 16l1-4L13.5 3.5l3 3L8 15z"/>', run_command: '<path d="M4 5.5L8.5 10 4 14.5M10.5 15H16"/>',
+    fetch_url: '<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c5 4.5 5 9.5 0 14M10 3c-5 4.5-5 9.5 0 14"/>', web_search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4M6.5 9h5"/>',
+    skills: '<path d="M10 2.5l6.5 3.7v7.6L10 17.5l-6.5-3.7V6.2zM3.5 6.2L10 10l6.5-3.8M10 10v7.5"/>', mcp: '<path d="M7 2.5V7m6-4.5V7M4.5 7h11v3a5.5 5.5 0 0 1-11 0zM10 15.5v2"/>', custom: '<path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/>' };
+  let page = 'ability', tab = 'basic', data;
+
+  // ---- 能力 ----
+  function abilityRow(a, g) {
+    const r = el('div', 'ab' + (a.on && !a.broken ? '' : ' dim')), ic = el('span', 'ic'), t = el('div', 'at'), msg = el('span', 'note', a.broken || a.what), sw = el('button', 'sw');
+    ic.innerHTML = svg(ICONS[a.id] || ICONS[g.id]); msg.title = msg.textContent; t.append(el('b', '', a.name), msg); r.append(ic, t);
+    if (g.id === 'mcp') { const b = el('button', 'ghost', '检查'); b.onclick = async () => { b.disabled = true; msg.className = 'note'; msg.textContent = '检查中…'; try { msg.textContent = `已连接，${(await api('POST', `/mcp/${encodeURIComponent(a.name)}/test`)).tools.length} 个工具`; } catch (e) { msg.className = 'note bad'; msg.textContent = e.message; } msg.title = msg.textContent; b.disabled = false; }; r.append(b); }
+    const tags = el('div', 'tags'); if (a.who.length) tags.append(el('span', 'note', '仅 ' + a.who.join('、'))); if (!a.broken && a.on && MODES[a.mode]) tags.append(el('span', 'tag m-' + a.mode, MODES[a.mode])); r.append(tags);
+    sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', a.name); sw.setAttribute('aria-checked', String(a.on && !a.broken)); sw.disabled = !!a.broken; if (a.broken) sw.title = a.broken;
+    sw.onclick = guard(async () => { await api('PUT', '/abilities', { id: a.id, on: !a.on }); a.on = !a.on; drawAbility(); toast(a.on ? `已打开「${a.name}」，下一条消息起生效` : `已关掉「${a.name}」，所有对话的下一条消息起生效`); [...$('#abil').querySelectorAll('.sw')].find(x => x.getAttribute('aria-label') === a.name)?.focus(); });
+    r.append(sw); return r;
+  }
+  function drawAbility() {
+    const g = data.groups.find(x => x.id === tab), q = $('#abq').value.trim().toLowerCase(), hit = g.items.filter(a => (a.name + a.what).toLowerCase().includes(q));
+    $('#abtabs').replaceChildren(...data.groups.map(x => { const b = el('button', x.id === tab ? 'on' : '', x.name); b.append(el('i', '', String(x.items.length))); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(x.id === tab)); b.onclick = () => { tab = x.id; $('#abq').value = ''; drawAbility(); $('#abtabs .on').focus(); }; return b; }));
+    $('#abil').replaceChildren(...hit.map(a => abilityRow(a, g))); if (!hit.length) $('#abil').append(el('p', 'note', g.items.length ? '没有匹配的' : g.empty));
+    const f = $('#abfoot'); f.replaceChildren(); if (g.error) f.append(el('p', 'msg bad', g.error));
+    if (g.folder) { const l = el('div', 'line'); l.append(el('code', 'note', g.folder)); if (desk) { const b = el('button', '', '在访达中显示'); b.onclick = () => desk.reveal(g.folder); l.append(b); } f.append(l); }
+  }
+  $('#abq').oninput = () => drawAbility();
+
+  // ---- 各页 ----
+  const PAGES = {
+    ability: ['能力', '助手能做什么。关掉后，所有对话都用不了；「先问你」和「自动」在配置文件的 permissions 里改。', async () => { data = await api('GET', '/abilities'); drawAbility(); }],
+    models: ['模型', '勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。', async () => { await loadInfo(); $('#sources').replaceChildren(...info().sources.map(sourceRow)); }],
+    keys: ['密钥', '存在系统钥匙串里，不会写进配置文件。', async () => { await loadInfo(); drawKeys(); }],
+    app: ['功能和快捷键', '你自己动手用的功能，不靠模型。', async () => { const d = await api('GET', '/abilities'); $('#ablist').replaceChildren(...d.app.map(a => { const r = el('div', 'ab'), t = el('div', 'at'); t.append(el('b', '', a.name), el('span', 'note', a.what)); r.append(t, el('span', 'tag', a.where)); return r; })); }],
+    config: ['配置文件', '', async () => { $('#cfg').value = (await api('GET', '/config')).text; $('#setnote').textContent = info().home + '/config.yaml'; const m = $('#cfgmsg'), bad = info().config_error; m.className = 'msg bad'; m.textContent = bad ? '配置有错，现在用的是默认配置：' + bad : ''; }],
+  };
+  function show(p) {
+    page = p; const [title, note, draw] = PAGES[p]; $('#settitle').textContent = title; $('#setnote').textContent = note;
+    for (const b of dlg.querySelectorAll('nav button')) b.toggleAttribute('aria-current', b.dataset.page === p);
+    for (const s of dlg.querySelectorAll('section')) s.hidden = s.dataset.page !== p;
+    $('#setmain').scrollTop = 0; return guard(async () => draw())();
+  }
+  for (const b of dlg.querySelectorAll('nav button')) { const i = el('span', 'ni'); i.innerHTML = svg(ICONS[b.dataset.page]); b.prepend(i); b.onclick = () => { if (leave(b.dataset.page)) show(b.dataset.page); }; }
+  // 配置改了没保存就离开时先问
+  let clean = ''; const cfg = $('#cfg'), dirty = () => page === 'config' && cfg.value !== clean, leave = to => to === page && page === 'config' ? false : !dirty() || confirm('配置还没保存，确定放弃这些改动？');
+  const drawConfig = PAGES.config[2]; PAGES.config[2] = async () => { await drawConfig(); clean = cfg.value; };
+  function drawKeys() {
+    $('#keys').replaceChildren(...Object.entries(info().keys).map(([k, ok]) => {
+      const l = el('div', 'line'), i = el('input'), b = el('button', '', '保存'); i.type = 'password'; i.placeholder = ok ? '已保存，填新的可替换' : '还没填'; i.setAttribute('aria-label', k + ' 密钥');
+      b.onclick = guard(async () => { if (!i.value) return; await api('POST', '/keys', { name: k, value: i.value }); toast('已保存到钥匙串'); await loadInfo(); drawKeys(); });
+      l.append(el('span', '', k), i, b); return l;
+    }));
+  }
+  function sourceRow(src) {
+    const box = el('div', 'src'), l = el('div', 'line'), m = el('span', 'msg', '检测中…'), more = el('div', 'found'), again = el('button', '', '重新检测'), url = `/models/${encodeURIComponent(src.id)}`;
+    const main = info().models.find(x => x.id === src.id);
+    const tryIt = (id, b, out) => async () => { b.disabled = true; out.className = 'msg'; out.textContent = '等它回复…'; try { await api('POST', '/test-model', { id }); out.textContent = '可以用'; } catch (e) { out.className = 'msg bad'; out.textContent = e.message; } b.disabled = false; };
+    const detect = async () => {
+      again.disabled = true; m.className = 'msg'; m.textContent = '检测中…'; more.replaceChildren();
+      try {
+        const { models } = await api('POST', url + '/detect'), has = models.some(x => x.current);
+        m.textContent = `已连接，${models.length} 个模型` + (has ? '' : `。注意：列表里没有配置的 ${main.model}`); if (!has) m.className = 'msg bad';
+        const d = el('details'), s = el('summary', '', '选择模型'), rows = models.map(x => {
+          const r = el('div', 'mrow'), lab = el('label'), c = el('input'), out = el('span', 'msg'), t = el('button', 'ghost', '试一句'); c.type = 'checkbox'; c.checked = x.current || x.shown; c.disabled = x.current;
+          lab.append(c, ' ' + x.label); if (x.label !== x.name) lab.title = x.name;
+          if (x.current) lab.append(el('span', 'note', '　配置里的')); if (x.tools === false) lab.append(el('span', 'note', '　不支持工具，当助手会出错'));
+          c.onchange = guard(async () => { await api('PUT', url + '/pick', { name: x.name, shown: c.checked }); await loadInfo(); });
+          t.onclick = tryIt(x.current ? src.id : `${src.id}::${x.name}`, t, out); r.append(lab, out, t); return r;
+        });
+        d.append(s); if (rows.length > 12) { const f = el('input', 'filter'); f.placeholder = '筛选'; f.setAttribute('aria-label', '筛选模型'); f.oninput = () => rows.forEach((r, i) => r.hidden = !(models[i].name + models[i].label).toLowerCase().includes(f.value.trim().toLowerCase())); d.append(f); }
+        const wrap = el('div', 'mlist'); wrap.append(...rows); d.append(wrap); if (rows.length) more.append(d);
+        await loadInfo();
+      } catch (e) { m.className = 'msg bad'; m.textContent = e.message; }
+      again.disabled = false;
+    };
+    again.onclick = detect; l.append(el('span', '', src.name), m, again); box.append(l, more);
+    if (main.ready) detect(); else m.textContent = '还没有密钥，填好后会自动检测';
+    return box;
+  }
+
+  const open = async p => { await loadInfo(); if (!dlg.open) dlg.showModal(); await show(p || page); };
+  $('#settings').onclick = guard(() => open());
+  $('#dclose').onclick = () => { if (leave()) { clean = cfg.value; dlg.close(); } };
+  dlg.addEventListener('cancel', e => { if (!leave()) e.preventDefault(); else clean = cfg.value; });
+  $('#cfgsave').onclick = async () => { const m = $('#cfgmsg'); try { await api('PUT', '/config', { text: cfg.value }); clean = cfg.value; m.className = 'msg'; m.textContent = '已保存，下一条消息起生效'; await loadInfo(); } catch (e) { m.className = 'msg bad'; m.textContent = e.message; } };
+  window.settings = { open };
+})();

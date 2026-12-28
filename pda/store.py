@@ -16,6 +16,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY, session TEXT, path TEXT, before BLOB, after BLOB, ts REAL, reverted INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT, workspace TEXT, folders TEXT, tools TEXT, assistant TEXT, model TEXT, instruction TEXT, created REAL);
+        CREATE TABLE IF NOT EXISTS panels(id TEXT PRIMARY KEY, type TEXT, title TEXT, board TEXT, config TEXT, data TEXT, every INTEGER, width INTEGER, height TEXT, pos REAL, updated REAL, error TEXT, created REAL);
         CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, name TEXT, prompt TEXT, project TEXT, assistant TEXT, model TEXT, kind TEXT, at TEXT, days TEXT, every INTEGER, allow TEXT,
             enabled INTEGER, next REAL, last REAL, last_session TEXT, error TEXT, created REAL);
         """)
@@ -23,6 +24,8 @@ class Store:
         for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER")):          # 旧数据库补上新列
             if col not in have:
                 self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {kind}")
+        if "color" not in {r["name"] for r in self.db.execute("PRAGMA table_info(panels)")}:
+            self.db.execute("ALTER TABLE panels ADD COLUMN color TEXT")
 
     def q(self, sql, *args):
         with self.lock:
@@ -53,7 +56,7 @@ class Store:
         return [{**r, "folders": json.loads(r["folders"] or "[]"), "tools": json.loads(r["tools"] or "null")} for r in self.q("SELECT * FROM sessions " + where, *args)]
 
     # 项目和定时任务：JSON 字段在这里统一编解码
-    JSON = {"projects": ("folders", "tools"), "schedules": ("days", "allow")}
+    JSON = {"projects": ("folders", "tools"), "schedules": ("days", "allow"), "panels": ("config", "data")}
 
     def rows(self, table, where="ORDER BY created", *args):
         return [{**r, **{k: json.loads(r[k] or "null") for k in self.JSON[table]}} for r in self.q(f"SELECT * FROM {table} {where}", *args)]

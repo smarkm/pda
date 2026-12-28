@@ -1,5 +1,5 @@
 """本机 HTTP 接口。只监听 127.0.0.1，且每次启动换一个随机口令。"""
-import asyncio, json, re, secrets, shutil
+import asyncio, json, re, secrets, shutil, time
 from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,13 +9,18 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, model_validator
 
-from . import config, discover, files, tools
+from . import abilities, config, discover, files, panels, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
 STATIC = Path(__file__).parent / "static"
+
+
+class Ability(BaseModel):
+    id: str = Field(max_length=200)
+    on: bool
 
 
 class Folder(BaseModel):
@@ -78,6 +83,33 @@ class Schedule(BaseModel):
         return self
 
 
+class Panel(BaseModel):
+    type: Literal["todo", "feed", "metric", "market", "system", "schedule", "script"]
+    title: str = Field(min_length=1, max_length=60)
+    board: str = Field("", max_length=30)
+    config: dict = {}
+    every: int = Field(60, ge=5, le=10080)
+    width: int = Field(1, ge=1, le=4)
+    height: str = Field("m", pattern=r"^(s|m|l|auto|[1-9]\d{2,3})$")      # 预设、跟随内容，或像素
+
+
+class Layout(BaseModel):
+    width: int = Field(ge=1, le=4)
+    height: str = Field(pattern=r"^(s|m|l|auto|[1-9]\d{2,3})$")
+
+
+class Color(BaseModel):
+    color: str = Field(pattern=r"^([a-z]{0,10}|#[0-9a-f]{6})$")      # 预设名、自选颜色，或空 = 默认
+
+
+class Todos(BaseModel):
+    todos: list[dict]
+
+
+class Order(BaseModel):
+    ids: list[str]
+
+
 class Enabled(BaseModel):
     enabled: bool
 
@@ -113,16 +145,17 @@ def create_app(token: str) -> FastAPI:
     @asynccontextmanager
     async def life(app):
         app.state.e = Engine()
-        sched = asyncio.create_task(app.state.e.scheduler())
+        jobs = [asyncio.create_task(app.state.e.scheduler()), asyncio.create_task(app.state.e.panel_loop())]
         yield
-        sched.cancel()
+        for j in jobs:
+            j.cancel()
         await app.state.e.close()
 
     app = FastAPI(lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(req, x):
-        names = {"name": "名字", "prompt": "要做的事"}
+        names = {"name": "名字", "prompt": "要做的事", "title": "标题"}
         msg = "；".join(dict.fromkeys(i["msg"].removeprefix("Value error, ") if i["type"] == "value_error" else f"请检查「{names.get(i['loc'][-1], i['loc'][-1])}」" for i in x.errors()))
         return JSONResponse({"detail": msg}, 400)
     cookie = "pda_" + secrets.token_hex(4)
@@ -169,6 +202,12 @@ def create_app(token: str) -> FastAPI:
                 out.append({"path": str(p), "readonly": f.readonly})
         return out
 
+    def all_keys():
+        refs = {k for p in e().store.rows("panels", "WHERE type='metric'") for k in panels.key_refs(p["config"])}
+        if any(re.search(r"BRENT|WTI", p["config"].get("symbols", ""), re.I) for p in e().store.rows("panels", "WHERE type='market'")):
+            refs.add("eia")                     # 可选：油价改用官方数据
+        return sorted({*config.key_names(e().cfg), *refs})
+
     def last_workspace():
         """上次用的文件夹；没有就用默认的。"""
         for s in e().store.q("SELECT workspace FROM sessions WHERE task IS NULL ORDER BY created DESC LIMIT 1"):
@@ -184,12 +223,25 @@ def create_app(token: str) -> FastAPI:
             ready = not m.key or bool(config.get_key(m.key))
             more = [{"id": f"{m.id}::{x['name']}", "name": x["label"], "source": m.id} for x in e().found(m) if x["shown"] and not x["current"]]
             models += [{"id": m.id, "name": m.name, "source": m.id, "ready": ready, "model": m.model.split("/", 1)[1]}, *({**x, "ready": ready} for x in more)]
-        return {"models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
+        return {"config_error": e().cfg_error, "models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
                 "assistants": [{"id": a.id, "name": a.name, "model": a.model, "tools": a.tools} for a in c.assistants],
                 "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": last_workspace(),
-                "home": str(config.HOME), "keys": {k: bool(config.get_key(k)) for k in config.key_names(c)},
+                "home": str(config.HOME), "keys": {k: bool(config.get_key(k)) for k in all_keys()},
                 "mcp": list(c.mcp),
                 "tools": [{"id": k, "name": v} for k, v in TOOL_NAMES.items()] + [{"id": "mcp:" + n, "name": n} for n in c.mcp]}
+
+    @app.get("/api/abilities")
+    def ability_list():
+        return abilities.listing(e().cfg, e().disabled())
+
+    @app.put("/api/abilities")
+    def ability_switch(b: Ability):
+        e().switch(b.id, b.on)
+        return {"ok": True}
+
+    @app.get("/api/unreachable")
+    async def unreachable():
+        return await e().unreachable()
 
     @app.get("/api/sessions")
     def sessions():
@@ -204,6 +256,94 @@ def create_app(token: str) -> FastAPI:
         a = c.get_assistant(b.assistant or c.default_assistant) or c.get_assistant(c.default_assistant)
         return e().store.new_session(ws.resolve(), a.id, b.model or a.model or e().default_model(),
                                      project=project_id(b.project), folders=clean_folders(ws, b.folders), tools=None if b.tools is None else c.known_tools(b.tools))
+
+    background = set()
+
+    def one_panel(id):
+        p = e().store.row("panels", id)
+        if not p:
+            raise HTTPException(404, "没有这个面板")
+        return p
+
+    def panel_values(b: Panel):
+        try:
+            panels.validate(b.type, b.config)
+        except ValueError as x:
+            raise HTTPException(400, str(x))
+        return {**b.model_dump(), "board": b.board.strip()}
+
+    @app.get("/api/panels")
+    async def get_panels():
+        rows = e().store.rows("panels", "ORDER BY pos, created")
+        now = time.time()
+        for p in rows:                                                # 算力只在看的时候取；放后台，不拖慢页面
+            if p["type"] == "system" and now - (p["updated"] or 0) >= int(p["config"].get("seconds") or 5) - 1 and p["id"] not in e().refreshing:
+                t = asyncio.create_task(e().refresh_panel(p))
+                background.add(t)
+                t.add_done_callback(background.discard)
+        return [e().panel_view(p) for p in e().store.rows("panels", "ORDER BY pos, created")]
+
+    @app.get("/api/panel-system")
+    def panel_system():
+        return {"items": [{"id": k, "name": v} for k, v in panels.SYSTEM.items()], "default": panels.SYSTEM_DEFAULT, "servers": [{"id": b, "name": n} for b, n in e().model_servers().items()]}
+
+    @app.get("/api/panel-scripts")
+    def panel_scripts():
+        found, errors = panels.scripts()
+        return {"scripts": list(found), "errors": errors, "folder": str(config.HOME / "panels")}
+
+    @app.post("/api/panels")
+    async def new_panel(b: Panel):
+        last = e().store.one("SELECT max(pos) AS p FROM panels")["p"] or 0
+        p = e().store.insert("panels", **panel_values(b), pos=last + 1, data={"todos": []} if b.type == "todo" else None)
+        await e().refresh_panel(p)
+        return e().panel_view(one_panel(p["id"]))
+
+    @app.put("/api/panel-order")
+    def order(b: Order):
+        for i, id in enumerate(b.ids):
+            e().store.update("panels", id, pos=i)
+        return {"ok": True}
+
+    @app.put("/api/panels/{id}")
+    async def edit_panel(id: str, b: Panel):
+        old = one_panel(id)
+        p = e().store.update("panels", id, **{**panel_values(b), "type": old["type"]})
+        await e().refresh_panel(p)
+        return e().panel_view(one_panel(id))
+
+    @app.put("/api/panels/{id}/layout")
+    def layout(id: str, b: Layout):
+        one_panel(id)
+        e().store.update("panels", id, width=b.width, height=b.height)
+        return {"ok": True}
+
+    @app.put("/api/panels/{id}/color")
+    def color(id: str, b: Color):
+        one_panel(id)
+        e().store.update("panels", id, color=b.color)
+        return {"ok": True}
+
+    @app.put("/api/panels/{id}/todos")
+    def todos(id: str, b: Todos):
+        if one_panel(id)["type"] != "todo":
+            raise HTTPException(400, "这不是待办面板")
+        clean = [{"id": str(t.get("id"))[:40], "text": str(t.get("text", ""))[:4000], "done": bool(t.get("done"))} for t in b.todos[:500]]
+        e().store.update("panels", id, data={"todos": clean})
+        return {"ok": True}
+
+    @app.post("/api/panels/{id}/refresh")
+    async def refresh_panel(id: str):
+        p = one_panel(id)
+        if p["type"] == "schedule":                                    # 定时任务面板：刷新就是现在再跑一次
+            await run_schedule(p["config"].get("schedule") or "")
+        await e().refresh_panel(p)
+        return e().panel_view(one_panel(id))
+
+    @app.delete("/api/panels/{id}")
+    def delete_panel(id: str):
+        e().store.q("DELETE FROM panels WHERE id=?", id)
+        return {"ok": True}
 
     def project_id(id):
         if id and not e().store.row("projects", id):
@@ -409,17 +549,16 @@ def create_app(token: str) -> FastAPI:
     async def put_config(b: Text):
         try:
             e().cfg = config.save(b.text)
+            e().cfg_error = ""
             e().apply_proxy()
             e().import_tasks()
-        except ValidationError as x:
-            raise HTTPException(400, "\n".join(f"{'.'.join(map(str, i['loc']))}：{i['msg'].removeprefix('Value error, ')}" for i in x.errors()))
         except Exception as x:
-            raise HTTPException(400, str(x))
+            raise HTTPException(400, config.problems(x))
         return {"ok": True}
 
     @app.post("/api/keys")
     def put_key(b: Key):
-        if b.name not in config.key_names(e().cfg):
+        if b.name not in all_keys():
             raise HTTPException(400, "配置里没有用到这个密钥")
         try:
             config.set_key(b.name, b.value.strip())

@@ -7,15 +7,15 @@
   let sessions = [], projects = [], sig = '', timer; const closed = new Set(store.get('closedProjects') || []), full = new Set();
 
   function popup(anchor, items) {
-    menu.replaceChildren(...items.filter(Boolean).map(([t, f, cls]) => { const b = el('button', cls || '', t); b.onclick = () => { menu.hidePopover(); f(); }; return b; }));
+    menu.replaceChildren(...items.filter(Boolean).map(x => { if (x instanceof Node) return x; const [t, f, cls] = x; const b = el('button', cls || '', t); b.onclick = () => { menu.hidePopover(); f(); }; return b; }));
     menu.showPopover(); const r = anchor.getBoundingClientRect();
     menu.style.left = Math.min(r.left, innerWidth - menu.offsetWidth - 8) + 'px'; menu.style.top = Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8) + 'px';
   }
   const iconBtn = (t, label, f) => { const b = el('button', 'x', t); b.title = label; b.setAttribute('aria-label', label); b.onclick = e => { e.stopPropagation(); f(b); }; return b; };
 
   function item(s) {
-    const d = el('div', 'item' + (s.id === current()?.id ? ' on' : '') + (s.unread ? ' unread' : '')), b = el('button', '', s.title);
-    b.title = `${s.title}\n${s.workspace}`; b.onclick = () => { open(s); s.unread = 0; draw(); }; d.append(b);
+    const d = el('div', 'item' + (s.id === current()?.id && !window.dash?.on() ? ' on' : '') + (s.unread ? ' unread' : '')), b = el('button', '', s.title);
+    b.title = `${s.title}\n${s.workspace}`; b.onclick = () => { open(s); for (const x of sessions) if (x.id === s.id) x.unread = 0; draw(); }; d.append(b);
     const t = s.state === 'waiting' ? '等你确认' : s.state === 'running' ? '进行中' : s.unread ? '●' : ''; if (t) { const g = el('span', 'tag ' + s.state, t); if (t === '●') g.title = '有新结果'; d.append(g); }
     d.append(iconBtn('⋯', '更多', a => popup(a, [
       ['重命名', () => ask('重命名对话', s.title, async v => { window.pda.renamed(await api('PATCH', '/sessions/' + s.id, { title: v })); refresh(); })],
@@ -35,7 +35,7 @@
     head.append(el('span', '', '项目'), iconBtn('＋', '新项目', newProject)); out.push(head);
     if (!projects.length) out.push(el('p', 'note pad0', '一个项目绑定一个文件夹，相关对话都放在里面。'));
     for (const p of projects) {
-      const on = !closed.has(p.id), mine = sessions.filter(s => s.project === p.id), h = el('div', 'item proj' + (window.pda.draftProject()?.id === p.id && !current() ? ' on' : '')), b = el('button');
+      const on = !closed.has(p.id), mine = sessions.filter(s => s.project === p.id), h = el('div', 'item proj' + (window.pda.draftProject()?.id === p.id && !current() && !window.dash?.on() ? ' on' : '')), b = el('button');
       b.append(el('span', 'tw', '›'), el('span', '', ' ' + p.name)); b.title = p.workspace; b.setAttribute('aria-expanded', on); b.onclick = () => { on ? closed.add(p.id) : closed.delete(p.id); store.set('closedProjects', [...closed]); draw(); }; h.append(b);
       if (!on) { const n = mine.filter(s => s.unread || s.state === 'waiting').length; if (n) h.append(el('span', 'tag waiting', n)); }
       h.append(iconBtn('⋯', '更多', a => popup(a, [['项目设置…', () => edit(p)], ['新建定时任务…', () => window.schedules.edit({ project: p.id })],
@@ -51,7 +51,7 @@
       const got = await Promise.all([api('GET', '/sessions'), api('GET', '/projects')]).catch(() => null); if (!got) return;
       [sessions, projects] = got; const c = sessions.find(s => s.id === current()?.id); if (c) { window.pda.renamed(c); c.unread = 0; }
       const n = sessions.filter(s => s.unread || s.state === 'waiting').length; window.desktop?.badge?.(n);
-      const now = JSON.stringify([sessions.map(s => [s.id, s.title, s.project, s.state, s.unread]), projects, current()?.id, window.pda.draftProject()?.id]);
+      const now = JSON.stringify([sessions.map(s => [s.id, s.title, s.project, s.state, s.unread]), projects, current()?.id, window.dash?.on(), window.pda.draftProject()?.id]);
       if (now !== sig) { sig = now; draw(); }
     }, 60);
   }
@@ -78,6 +78,6 @@
     };
     d.showModal();
   }
-  window.sidebar = { refresh, projects: () => projects };
+  window.sidebar = { refresh, popup, sessions: () => sessions, projects: () => projects };
   $('#scheds').onclick = () => window.schedules.show();
 })();
