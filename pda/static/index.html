@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="data:,"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
   <button id="new" class="newbtn">新对话 <kbd>⌘N</kbd></button>
+  <button id="scheds" class="ghost wide">定时任务</button>
   <div id="list"></div>
   <button id="settings" class="ghost wide">设置</button>
 </nav>
@@ -15,17 +16,23 @@
     <div class="ttl"><b id="title">新对话</b><button id="ws" class="ghost path" title="当前文件夹"></button></div>
     <button id="showterm" class="ghost" title="打开或收起终端（⌃`）" hidden>终端</button>
     <button id="showchanges" class="ghost" hidden>改动 <span id="nchg"></span></button>
+    <button id="showpanel" class="ghost" aria-label="打开或收起右侧面板" title="文件和改动（⌘⇧E）"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2.5"/><path d="M11 3v12"/></svg></button>
   </header>
   <div class="body">
-    <section id="chat"><div id="log" aria-live="polite"></div></section>
-    <aside id="changes" hidden><div class="ah"><b>改动</b><button class="ghost" id="closechg" aria-label="关闭">✕</button></div><div id="chglist"></div>
-      <p class="note">命令造成的改动不会列在这里，请用 git 查看。</p></aside>
-  </div>
-  <footer><div class="box">
-    <textarea id="input" rows="1" placeholder="说说要做什么" aria-label="输入消息"></textarea>
-    <div class="row"><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span class="sp"></span>
+    <div class="col"><section id="chat"><div id="log" aria-live="polite"></div></section>
+  <footer><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
+    <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
+    <div id="chips"></div>
+    <div class="row"><button id="addbtn" class="ghost" popovertarget="addpop" aria-label="文件夹和工具" title="添加文件夹、选择工具">＋</button><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span class="sp"></span>
       <button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
-  </div></footer>
+  </div></footer></div>
+    <aside id="panel" aria-label="文件和改动" hidden><div id="pgrip"></div>
+      <div class="tbar"><div id="ptabs"></div><span class="sp"></span><button id="pmax" class="ghost" aria-label="放大或还原面板" title="放大 / 还原">⤢</button></div>
+      <div id="pfiles" class="pv"><div class="fbar"><input id="fq" class="filter" placeholder="搜索文件名" aria-label="搜索文件名"><button id="prefresh" class="ghost" aria-label="刷新" title="刷新">↻</button><button id="padd" title="让助手也能访问另一个文件夹">＋ 文件夹</button></div><div id="tree"></div></div>
+      <div id="pchanges" class="pv" hidden><div id="chglist"></div><p class="note">这里列出助手直接改的文件。命令造成的改动请用 git 查看。</p></div>
+      <div id="pdoc" hidden></div>
+    </aside>
+  </div>
   <section id="term" aria-label="终端" hidden>
     <div id="tgrip"></div>
     <div class="tbar"><div id="ttabs"></div><button id="tnew" class="ghost" aria-label="新终端" title="在当前文件夹打开新终端">＋</button><span class="sp"></span><button id="thide" class="ghost" aria-label="收起终端" title="收起，里面的程序继续跑">⌄</button></div>
@@ -41,6 +48,32 @@
   <textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
   <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div>
 </dialog>
-<dialog id="pick"><h3>用哪个文件夹？</h3><p class="note">填完整路径。助手只能读写这个文件夹。</p><input id="pickv" aria-label="文件夹路径"><div class="row"><span id="pickmsg" class="msg"></span><span class="sp"></span><button id="pickno">取消</button><button id="pickok" class="pri">确定</button></div></dialog>
+<div id="addpop" popover></div><div id="menupop" popover></div>
+<dialog id="ask1" class="small"><form><h3 id="ask1t"></h3><input id="ask1v" class="field" maxlength="80" aria-labelledby="ask1t"><div class="row end"><button type="button" id="ask1no">取消</button><button class="pri">确定</button></div></form></dialog>
+<dialog id="projdlg" class="form"><h2 id="projt"></h2>
+  <label>名字<input id="pname" class="field" maxlength="80"></label>
+  <div class="lab">主文件夹<div id="pws" class="path2"></div></div>
+  <div class="lab">其他文件夹<div id="pfold"></div><button id="paddf">添加文件夹…</button></div>
+  <label>项目说明<textarea id="pins" class="field" rows="4" placeholder="项目背景、约定、常用命令。这个项目里的每个对话都会带上。"></textarea></label>
+  <div class="two"><label>助手<select id="pas" class="field"></select></label><label>模型<select id="pmo" class="field"></select></label></div>
+  <p class="note">文件夹、助手和模型对新对话生效；项目说明对所有对话立即生效。</p>
+  <div class="row end"><span id="pmsg" class="msg"></span><span class="sp"></span><button id="pno">取消</button><button id="pyes" class="pri">保存</button></div>
+</dialog>
+<dialog id="scheddlg" class="form">
+  <div id="schedhome"><div class="dh"><h2>定时任务</h2><button class="ghost" id="schedx" aria-label="关闭">✕</button></div>
+    <p class="note">PDA 开着时才会运行，关掉窗口不影响，⌘Q 退出后不会。错过的会在下次打开或电脑唤醒后补跑一次。</p>
+    <div id="schedlist"></div><div class="row"><button id="schednew" class="pri">新定时任务</button></div></div>
+  <div id="schedform" hidden><h2 id="sft"></h2>
+    <label>名字<input id="sname" class="field" maxlength="80"></label>
+    <label>要做的事<textarea id="sprompt" class="field" rows="5" placeholder="像平时发消息一样写清楚，每次运行都会开一个新对话。"></textarea></label>
+    <div class="lab">什么时候<div class="row wrap"><select id="skind" class="field"><option value="daily">每天</option><option value="work">工作日</option><option value="week">每周几</option><option value="hours">每隔几小时</option><option value="once">只一次</option></select>
+      <input type="time" id="stime" class="field" aria-label="时间"><span id="sh">每 <input type="number" id="severy" class="field" min="1" max="168" aria-label="间隔小时"> 小时</span><input type="datetime-local" id="sonce" class="field" aria-label="日期和时间"></div><div id="sdays"></div></div>
+    <label>项目<select id="sproj" class="field"></select></label>
+    <div class="two"><label>助手<select id="sas" class="field"></select></label><label>模型<select id="smo" class="field"></select></label></div>
+    <div class="lab">不用问我就可以做<div id="sallow"><label><input type="checkbox" value="write">改文件</label><label><input type="checkbox" value="host:*">打开网页</label><label><input type="checkbox" value="cmd:*">执行命令</label></div>
+      <p class="note">没勾的会停下来等你确认。勾了「打开网页」后，网页里的恶意内容可能误导助手，所以别和「执行命令」一起勾，除非你信任这些来源。</p></div>
+    <div class="row end"><span id="smsg" class="msg"></span><span class="sp"></span><button id="sno">取消</button><button id="syes" class="pri">保存</button></div></div>
+</dialog>
+<dialog id="pick"><h3 id="pickt"></h3><p class="note">填完整路径。助手只能读写这个文件夹。</p><input id="pickv" aria-label="文件夹路径"><div class="row"><span id="pickmsg" class="msg"></span><span class="sp"></span><button id="pickno">取消</button><button id="pickok" class="pri">确定</button></div></dialog>
 <div id="toast" role="status"></div>
 </body></html>

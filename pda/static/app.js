@@ -2,7 +2,7 @@ const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const desk = window.desktop;                       // Electron 提供；浏览器里没有
 if (desk) { document.body.classList.add('app'); desk.onStatus(t => toast(t)); }
-let info, cur = null, es = null, seq = 0, live = null, thinking = null, state = 'idle', draftWs = null;
+let info, cur = null, es = null, seq = 0, live = null, thinking = null, state = 'idle', draftWs = null, draftSetup = { folders: [], tools: null }, draftProject = null;
 let toolEls = {}, askEls = {}, chgEls = {}, chgCount = 0;
 
 async function api(method, path, body) {
@@ -74,7 +74,7 @@ const handlers = {
   reverted(e) { const c = chgEls[e.id]; if (!c) return; c.classList.add('rev'); c.querySelector('button').replaceWith(el('span', 'note', '已撤销')); count(-1); },
   notice(e) { clearLive(); add(el('div', 'notice', e.text)); },
   error(e) { clearLive(); add(el('div', 'error', '出错了：' + e.text)); },
-  done() { clearLive(); },
+  done() { clearLive(); window.files?.refresh(); },
   state(e) {
     state = e.state; const busy = state !== 'idle';
     if (e.pending) for (const id in askEls) if (!e.pending.includes(id)) handlers.approval_done({ id });   // 上次退出时没处理的确认
@@ -83,20 +83,22 @@ const handlers = {
     list();
   }
 };
-function count(n) { chgCount += n; $('#nchg').textContent = chgCount || ''; $('#showchanges').hidden = !Object.keys(chgEls).length; }
+function count(n) { chgCount += n; $('#nchg').textContent = chgCount || ''; $('#showchanges').hidden = !chgCount; window.files?.drawTabs(); }
 
 function reset() {
   es?.close(); es = null; seq = 0; live = thinking = null; toolEls = {}; askEls = {}; chgEls = {}; chgCount = 0; state = 'idle';
-  logEl.replaceChildren(); $('#chglist').replaceChildren(); $('#changes').hidden = true; count(0); $('#send').hidden = false; $('#stop').hidden = true;
+  logEl.replaceChildren(); $('#chglist').replaceChildren(); count(0); $('#send').hidden = false; $('#stop').hidden = true;
 }
 function heading() {
   $('#title').textContent = cur?.title || '新对话'; const w = cur?.workspace || draftWs;
-  $('#ws').textContent = w; $('#ws').title = cur ? w : `${w}\n点击更换`; $('#ws').disabled = !!cur;
+  $('#ws').textContent = w; $('#ws').title = w + (cur || draftProject ? '\n点击浏览' : '\n点击更换');
 }
-function draft() {
-  cur = null; reset(); draftWs ||= info.default_workspace; history.replaceState(null, '', location.pathname); heading();
-  $('#assistant').value = info.default_assistant; pickModel(info.default_assistant);
-  const e = el('div', 'empty'); e.append(el('h1', '', '想做点什么？'), el('p', 'note', '助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。')); logEl.append(e);
+function draft(p) {
+  // 项目里的新对话：沿用项目的文件夹、工具、助手和模型
+  cur = null; draftSetup = { folders: p?.folders || [], tools: p?.tools || null, project: p?.id || null }; reset(); draftWs = p ? p.workspace : draftProject ? info.default_workspace : draftWs || info.default_workspace; draftProject = p || null; history.replaceState(null, '', location.pathname); heading();
+  const a = info.assistants.some(x => x.id === p?.assistant) ? p.assistant : info.default_assistant;
+  $('#assistant').value = a; pickModel(a); if (p?.model && [...$('#model').options].some(o => o.value === p.model)) $('#model').value = p.model; window.files?.setupChanged();
+  const e = el('div', 'empty'); e.append(el('h1', '', p ? `在「${p.name}」里做点什么？` : '想做点什么？'), el('p', 'note', '助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。')); logEl.append(e);
   list(); $('#input').focus();
 }
 async function setModel() {
@@ -107,40 +109,49 @@ function pickModel(aid) { $('#model').value = info.assistants.find(a => a.id ===
 function open(s) {
   reset(); cur = s; heading(); history.replaceState(null, '', '#' + s.id); $('#assistant').value = s.assistant; $('#model').value = s.model;
   if (!$('#assistant').value) $('#assistant').value = info.default_assistant; if (!$('#model').value) $('#model').value = info.default_model;
+  window.files?.setupChanged();
   es = new EventSource(`/api/sessions/${s.id}/events`);
   es.onmessage = m => { const e = JSON.parse(m.data); if (e.seq) { if (e.seq <= seq) return; seq = e.seq; } handlers[e.type]?.(e); };
 }
-let lt; const list = () => { clearTimeout(lt); lt = setTimeout(async () => {
-  const ss = await api('GET', '/sessions').catch(() => null); if (!ss) return;
-  $('#list').replaceChildren(...ss.map(s => {
-    const d = el('div', 'item' + (s.id === cur?.id ? ' on' : '')), b = el('button', '', s.title), x = el('button', 'x', '✕');
-    b.onclick = () => { open(s); list(); }; b.title = s.workspace; x.setAttribute('aria-label', '删除对话');
-    x.onclick = guard(async () => { if (!confirm(`删除「${s.title}」？对话记录和撤销记录都会删掉，已改的文件不受影响。`)) return; await api('DELETE', '/sessions/' + s.id); if (cur?.id === s.id) draft(); else list(); });
-    d.append(b); const t = s.state === 'waiting' ? '等你确认' : s.state === 'running' ? '进行中' : s.task ? '定时' : '';
-    if (t) d.append(el('span', 'tag ' + s.state, t)); d.append(x);
-    if (s.id === cur?.id) { cur.title = s.title; heading(); }
-    return d;
-  }));
-}, 60); };
+const list = () => window.sidebar?.refresh();
 
 const input = $('#input'), grow = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; };
 input.oninput = () => { sessionStorage.input = input.value; grow(); };
 const send = guard(async () => {
   const text = input.value.trim(); if (!text || state !== 'idle') return;
-  if (!cur) open(await api('POST', '/sessions', { workspace: draftWs, assistant: $('#assistant').value, model: $('#model').value }));
+  if (!cur) open(await api('POST', '/sessions', { workspace: draftWs, assistant: $('#assistant').value, model: $('#model').value, ...draftSetup }));
   await api('POST', `/sessions/${cur.id}/messages`, { text }); input.value = sessionStorage.input = ''; grow();
 });
 input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } };
 $('#send').onclick = send; $('#stop').onclick = guard(() => api('POST', `/sessions/${cur.id}/stop`));
-$('#new').onclick = draft; $('#menu').onclick = () => document.body.classList.toggle('noside');
-document.addEventListener('keydown', e => { if ((e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) && e.key === 'n') { e.preventDefault(); draft(); } });
-$('#showchanges').onclick = () => $('#changes').hidden = !$('#changes').hidden; $('#closechg').onclick = () => $('#changes').hidden = true;
+$('#new').onclick = () => draft(); $('#menu').onclick = () => document.body.classList.toggle('noside');
+document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'KeyE') { e.preventDefault(); $('#showpanel').click(); } if ((e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) && e.key === 'n') { e.preventDefault(); draft(); } });
+$('#showchanges').onclick = () => window.files.show('changes');
 $('#model').onchange = guard(setModel);
-$('#assistant').onchange = guard(async () => { pickModel($('#assistant').value); if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { assistant: $('#assistant').value, model: $('#model').value }); });
+$('#assistant').onchange = guard(async () => { pickModel($('#assistant').value); if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { assistant: $('#assistant').value, model: $('#model').value, tools: null }); else draftSetup.tools = null; window.files.setupChanged(); });
 
-const setWs = w => { draftWs = w; heading(); };
-$('#ws').onclick = async () => { if (desk) { const p = await desk.pickFolder(draftWs); if (p) setWs(p); } else { $('#pickv').value = draftWs; $('#pick').showModal(); } };
-$('#pickno').onclick = () => $('#pick').close(); $('#pickok').onclick = () => { if ($('#pickv').value.trim()) setWs($('#pickv').value.trim()); $('#pick').close(); };
+const setWs = w => { draftWs = w; draftSetup.folders = draftSetup.folders.filter(f => f.path !== w); heading(); window.files.setupChanged(); };
+// 桌面版用系统的选择窗口；浏览器里手动填路径
+const pickFolder = title => desk ? desk.pickFolder(cur?.workspace || draftWs) : new Promise(done => {
+  const d = $('#pick'); $('#pickt').textContent = title; $('#pickv').value = cur?.workspace || draftWs; let out = null;
+  $('#pickok').onclick = () => { out = $('#pickv').value.trim() || null; d.close(); }; $('#pickno').onclick = () => d.close(); d.onclose = () => done(out); d.showModal();
+});
+$('#ws').onclick = guard(async () => { if (cur || draftProject) return window.files.show('files'); const p = await pickFolder('用哪个文件夹？'); if (p) setWs(p); });
+
+// 给 files.js 用：当前对话（或还没发出的新对话）的文件夹和工具
+window.pda = {
+  el, api, guard, toast, md, desk, pickFolder, changeCount: () => chgCount,
+  setup: () => { const s = cur || { workspace: draftWs || info?.default_workspace || '/', ...draftSetup }; return { workspace: s.workspace, folders: s.folders, tools: s.tools, all: info.tools, defaults: info.assistants.find(a => a.id === $('#assistant').value)?.tools || [] }; },
+  // 下拉框：第一项是「跟随默认」
+  options(sel, xs, none, value) { sel.replaceChildren(...[{ id: '', name: none }, ...xs].map(x => { const o = el('option', '', x.name); o.value = x.id; return o; })); sel.value = value || ''; if (sel.selectedIndex < 0) sel.value = ''; },
+  modelOptions(sel, none, value) { const o = el('option', '', none); o.value = ''; sel.replaceChildren(o, ...[...$('#model').children].map(n => n.cloneNode(true))); if (value && ![...sel.options].some(x => x.value === value)) { const e = el('option', '', value.split('::').pop()); e.value = value; sel.append(e); } sel.value = value || ''; },
+  open, draft, heading, current: () => cur, draftProject: () => draftProject, info: () => info,
+  renamed(s) { if (cur?.id === s.id) { cur = { ...cur, title: s.title, project: s.project }; heading(); } },
+  async saveSetup(p) {
+    if (cur) { cur = await api('PATCH', '/sessions/' + cur.id, p); if (state !== 'idle') toast('下一条消息起生效'); } else Object.assign(draftSetup, p);
+    window.files.setupChanged();
+  },
+};
 
 async function loadInfo() {
   info = await api('GET', '/info');

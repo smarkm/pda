@@ -15,8 +15,14 @@ class Store:
         CREATE INDEX IF NOT EXISTS ev ON events(session, seq);
         CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY, session TEXT, path TEXT, before BLOB, after BLOB, ts REAL, reverted INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
-        CREATE TABLE IF NOT EXISTS task_runs(name TEXT PRIMARY KEY, day TEXT);
+        CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT, workspace TEXT, folders TEXT, tools TEXT, assistant TEXT, model TEXT, instruction TEXT, created REAL);
+        CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, name TEXT, prompt TEXT, project TEXT, assistant TEXT, model TEXT, kind TEXT, at TEXT, days TEXT, every INTEGER, allow TEXT,
+            enabled INTEGER, next REAL, last REAL, last_session TEXT, error TEXT, created REAL);
         """)
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(sessions)")}
+        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER")):          # 旧数据库补上新列
+            if col not in have:
+                self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {kind}")
 
     def q(self, sql, *args):
         with self.lock:
@@ -33,13 +39,45 @@ class Store:
     def put(self, k, v):
         self.q("INSERT OR REPLACE INTO kv VALUES(?,?)", k, json.dumps(v, ensure_ascii=False))
 
-    def new_session(self, workspace, assistant, model, title="新对话", task=None):
+    def new_session(self, workspace, assistant, model, title="新对话", task=None, folders=(), tools=None, project=None):
         id, now = uuid.uuid4().hex, time.time()
-        self.q("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?)", id, title, str(workspace), assistant, model, task, now, now)
+        self.q("INSERT INTO sessions(id,title,workspace,assistant,model,task,created,updated,folders,tools,project) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+               id, title, str(workspace), assistant, model, task, now, now, json.dumps(list(folders)), json.dumps(tools), project)
         return self.session(id)
 
     def session(self, id):
-        return self.one("SELECT * FROM sessions WHERE id=?", id)
+        return next(iter(self.sessions("WHERE id=?", id)), None)
+
+    def sessions(self, where="", *args):
+        """folders 是额外挂载的文件夹 [{path, readonly}]；tools 是这个对话自己选的工具组，None 表示跟随助手。"""
+        return [{**r, "folders": json.loads(r["folders"] or "[]"), "tools": json.loads(r["tools"] or "null")} for r in self.q("SELECT * FROM sessions " + where, *args)]
+
+    # 项目和定时任务：JSON 字段在这里统一编解码
+    JSON = {"projects": ("folders", "tools"), "schedules": ("days", "allow")}
+
+    def rows(self, table, where="ORDER BY created", *args):
+        return [{**r, **{k: json.loads(r[k] or "null") for k in self.JSON[table]}} for r in self.q(f"SELECT * FROM {table} {where}", *args)]
+
+    def row(self, table, id):
+        return next(iter(self.rows(table, "WHERE id=?", id)), None)
+
+    def insert(self, table, **v):
+        v = {"id": uuid.uuid4().hex, "created": time.time(), **v}
+        self.q(f"INSERT INTO {table}({','.join(v)}) VALUES({','.join('?' * len(v))})", *self._enc(table, v))
+        return self.row(table, v["id"])
+
+    def update(self, table, id, **v):
+        if v:
+            self.q(f"UPDATE {table} SET {','.join(k + '=?' for k in v)} WHERE id=?", *self._enc(table, v), id)
+        return self.row(table, id)
+
+    def _enc(self, table, v):
+        return [json.dumps(x, ensure_ascii=False) if k in self.JSON[table] else x for k, x in v.items()]
+
+    def setup(self, id, **values):
+        for k in ("folders", "tools"):
+            if k in values:
+                self.q(f"UPDATE sessions SET {k}=? WHERE id=?", json.dumps(values[k], ensure_ascii=False), id)
 
     def add_event(self, session, data):
         with self.lock:

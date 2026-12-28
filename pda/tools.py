@@ -27,12 +27,24 @@ def is_sensitive(path: str) -> bool:
     return any(fnmatch.fnmatch(name, p) for p in SENSITIVE) and name not in (".env.example", ".env.sample")
 
 
-def resolve(workspace: Path, path: str) -> Path:
-    root = workspace.resolve()
-    p = (root / Path(path).expanduser()).resolve()
-    if not p.is_relative_to(root):
-        raise ValueError(f"只能访问当前文件夹里的文件：{path}")
-    return p
+class Roots:
+    """这个对话能碰的文件夹：主文件夹，加上额外挂载的。"""
+    def __init__(self, main, extra=()):
+        self.main = Path(main).resolve()
+        self.items = [(self.main, True)] + [(Path(f["path"]).resolve(), not f.get("readonly")) for f in extra]
+
+    def resolve(self, path: str, write=False) -> Path:
+        """相对路径按主文件夹算；其他文件夹用绝对路径。"""
+        p = (self.main / Path(path).expanduser()).resolve()
+        inside = [(len(r.parts), w) for r, w in self.items if p.is_relative_to(r)]
+        if not inside:
+            raise ValueError(f"只能访问这个对话里已添加的文件夹：{path}")
+        if write and not max(inside, key=lambda x: x[0])[1]:
+            raise ValueError(f"这个文件夹是只读的：{path}")
+        return p
+
+    def show(self, p: Path) -> str:
+        return str(p.relative_to(self.main)) if p.is_relative_to(self.main) else str(p)
 
 
 def edited(old: str, old_text: str, new_text: str) -> str:
@@ -47,10 +59,10 @@ def make_diff(path: str, before: str, after: str) -> str:
         before.splitlines(True), after.splitlines(True), f"a/{path}", f"b/{path}"))
 
 
-def preview(workspace: Path, tool: str, args: dict) -> dict:
+def preview(roots: Roots, tool: str, args: dict) -> dict:
     """给确认卡片看的内容。参数有误时抛错，不必打扰用户。"""
     if tool in ("write_file", "edit_file"):
-        p = resolve(workspace, args["path"])
+        p = roots.resolve(args["path"], write=True)
         before = p.read_text("utf-8") if p.exists() else ""
         after = args["content"] if tool == "write_file" else edited(before, args["old_text"], args["new_text"])
         return {"kind": "diff", "path": args["path"], "diff": clip(make_diff(args["path"], before, after), 60000)}
@@ -59,20 +71,20 @@ def preview(workspace: Path, tool: str, args: dict) -> dict:
     return {"kind": "args", "args": args}
 
 
-def file_tools(workspace: Path, on_change):
+def file_tools(roots: Roots, on_change):
     def list_files(path: str = ".", pattern: str = "*") -> dict:
         """列出文件夹里的文件（含子文件夹，自动跳过 node_modules、.git 等）。
 
         Args:
-            path: 相对当前文件夹的路径
+            path: 相对当前文件夹的路径；其他已添加的文件夹用绝对路径
             pattern: 文件名通配，例如 *.py
         """
-        root, base, out = workspace.resolve(), resolve(workspace, path), []
+        base, out = roots.resolve(path), []
         for d, dirs, files in os.walk(base):
             dirs[:] = sorted(x for x in dirs if x not in SKIP)
             for f in sorted(files):
                 if f not in SKIP and fnmatch.fnmatch(f, pattern):
-                    out.append(str((Path(d) / f).relative_to(root)))
+                    out.append(roots.show(Path(d) / f))
                     if len(out) >= 500:
                         return {"files": out, "truncated": True}
         return {"files": out}
@@ -81,11 +93,11 @@ def file_tools(workspace: Path, on_change):
         """读取文本文件，返回内容和总行数。
 
         Args:
-            path: 相对当前文件夹的路径
+            path: 相对当前文件夹的路径；其他已添加的文件夹用绝对路径
             start_line: 从第几行开始，从 1 算
             max_lines: 最多读多少行
         """
-        lines = resolve(workspace, path).read_text("utf-8").splitlines(True)
+        lines = roots.resolve(path).read_text("utf-8").splitlines(True)
         start = max(start_line, 1)
         return {"content": clip("".join(lines[start - 1:start - 1 + max_lines]), 40000), "start_line": start, "total_lines": len(lines)}
 
@@ -94,10 +106,10 @@ def file_tools(workspace: Path, on_change):
 
         Args:
             query: 正则表达式
-            path: 在哪个子文件夹里搜
+            path: 在哪个文件夹里搜；其他已添加的文件夹用绝对路径
             pattern: 文件名通配，例如 *.ts
         """
-        rx, base, root = re.compile(query, re.I), resolve(workspace, path), workspace.resolve()
+        rx, base = re.compile(query, re.I), roots.resolve(path)
 
         def scan():
             hits = []
@@ -113,14 +125,14 @@ def file_tools(workspace: Path, on_change):
                         continue
                     for i, line in enumerate(text.splitlines(), 1):
                         if rx.search(line):
-                            hits.append(f"{p.relative_to(root)}:{i}: {line.strip()[:240]}")
+                            hits.append(f"{roots.show(p)}:{i}: {line.strip()[:240]}")
                             if len(hits) >= 100:
                                 return {"matches": hits, "truncated": True}
             return {"matches": hits}
         return await asyncio.to_thread(scan)
 
     def save(path, compute):
-        p = resolve(workspace, path)
+        p = roots.resolve(path, write=True)
         before = p.read_bytes() if p.exists() else None
         after = compute(before.decode("utf-8") if before is not None else "").encode("utf-8")
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -132,7 +144,7 @@ def file_tools(workspace: Path, on_change):
         """新建文件，或整个覆盖已有文件。小改动请用 edit_file。
 
         Args:
-            path: 相对当前文件夹的路径
+            path: 相对当前文件夹的路径；其他已添加的文件夹用绝对路径
             content: 完整的文件内容
         """
         return save(path, lambda _: content)
@@ -141,30 +153,32 @@ def file_tools(workspace: Path, on_change):
         """替换文件里的一段文字。old_text 必须和原文完全一致，并且只出现一次。
 
         Args:
-            path: 相对当前文件夹的路径
+            path: 相对当前文件夹的路径；其他已添加的文件夹用绝对路径
             old_text: 要替换的原文
             new_text: 替换后的内容
         """
-        if not resolve(workspace, path).exists():
+        if not roots.resolve(path).exists():
             raise ValueError(f"文件不存在：{path}")
         return save(path, lambda old: edited(old, old_text, new_text))
 
     return [list_files, read_file, search_files, write_file, edit_file]
 
 
-def sandbox_profile(workspace: Path, network: bool) -> str:
+def sandbox_profile(roots: Roots, network: bool) -> str:
     home = Path.home().resolve()
     q = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
-    writable = [workspace.resolve(), "/private/tmp", "/private/var/folders", home / ".cache", home / ".npm", home / "Library/Caches"]
+    writable = ["/private/tmp", "/private/var/folders", home / ".cache", home / ".npm", home / "Library/Caches"]
     hidden = [home / ".ssh", home / ".aws", home / ".gnupg", home / "Library/Keychains", HOME.resolve() / "app.db", HOME.resolve() / "adk.db"]
     return "\n".join([
         "(version 1)", "(allow default)", "(deny file-write*)",
         "(allow file-write* " + " ".join(f"(subpath {q(p)})" for p in writable) + ' (regex #"^/dev/"))',
+        # 后写的规则优先，所以由浅到深，让里层文件夹的设置盖过外层
+        *(f"({'allow' if w else 'deny'} file-write* (subpath {q(r)}))" for r, w in sorted(roots.items, key=lambda x: len(x[0].parts))),
         "(deny file-read* " + " ".join(f"(subpath {q(p)})" for p in hidden) + ")",
         "" if network else "(deny network*)"])
 
 
-def shell_tools(workspace: Path, cfg):
+def shell_tools(roots: Roots, cfg):
     async def run_command(command: str) -> dict:
         """在当前文件夹里执行 shell 命令，返回输出和退出码。不支持需要交互输入的命令。
 
@@ -175,11 +189,11 @@ def shell_tools(workspace: Path, cfg):
         if sys.platform == "darwin":
             argv[0] = "/bin/zsh"
             if cfg.sandbox:
-                argv = ["/usr/bin/sandbox-exec", "-p", sandbox_profile(workspace, cfg.network), *argv]
+                argv = ["/usr/bin/sandbox-exec", "-p", sandbox_profile(roots, cfg.network), *argv]
         env = {k: v for k, v in os.environ.items() if not re.search(r"(_KEY|_TOKEN|_SECRET|PASSWORD)$", k, re.I)}
         # 输出写到临时文件：命令留下后台进程时也不会卡住
         with tempfile.TemporaryFile() as out:
-            proc = await asyncio.create_subprocess_exec(*argv, cwd=workspace, env=env, stdin=asyncio.subprocess.DEVNULL,
+            proc = await asyncio.create_subprocess_exec(*argv, cwd=roots.main, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                         stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
             timed_out = False
             try:

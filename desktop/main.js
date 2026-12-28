@@ -141,6 +141,8 @@ ipcMain.handle('pick-folder', async (e, current) => {
   const r = await dialog.showOpenDialog(win, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
+ipcMain.handle('reveal', (e, p) => { if (fromUI(e) && path.isAbsolute(String(p)) && fs.existsSync(p)) shell.showItemInFolder(p); });
+ipcMain.on('badge', (e, n) => { if (fromUI(e) && process.platform === 'darwin') app.dock.setBadge(n > 0 ? String(Math.min(n | 0, 99)) : ''); });
 app.on('activate', show);
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', e => {

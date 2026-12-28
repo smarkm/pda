@@ -1,5 +1,6 @@
 """把 ADK 跑起来：选模型、装工具、执行前确认、推送进度。"""
-import asyncio, json, logging, uuid
+import asyncio, json, logging, time, uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,14 +18,14 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import config, discover, net, tools
+from . import config, discover, net, schedule, tools
 from .store import Store
 
 log = logging.getLogger("pda")
 APP, USER = "pda", "me"
 
 BASE = """你是 PDA（Personal Digital Assistant），用户的个人数字助手，在用户自己的电脑上工作，当前文件夹是 {workspace}。今天是 {today}。
-规则：
+{folders}规则：
 - 用用户使用的语言回答，简短直接。
 - 需要确认的操作系统会自动弹出确认，你直接调用工具即可，不用先在文字里问。
 - 用户拒绝某个操作后，不要换个办法绕过去，先问清楚。
@@ -66,6 +67,7 @@ class Run:
     """一次回复。"""
     def __init__(self, session):
         self.session, self.task, self.pending = session, None, {}
+        self.roots = tools.Roots(session["workspace"], session["folders"])
 
 
 class Engine:
@@ -80,6 +82,7 @@ class Engine:
         self.listeners: dict[str, set] = {}
         self.toolsets: dict[str, tuple] = {}
         self.mcp_lock = asyncio.Lock()
+        self.import_tasks()
 
     # ---- 推送 ----
     def emit(self, sid, data, save=True):
@@ -151,20 +154,21 @@ class Engine:
             return ts
 
     async def build_tools(self, run, assistant):
-        sid, ws = run.session["id"], Path(run.session["workspace"])
+        sid = run.session["id"]
 
         def on_change(path, before, after):
-            rel = str(path.relative_to(ws.resolve()))
+            rel = run.roots.show(path)
             cid = self.store.add_change(sid, path, before, after)
             diff = tools.make_diff(rel, (before or b"").decode("utf-8", "replace"), after.decode("utf-8"))
             self.emit(sid, {"type": "change", "id": cid, "path": rel, "new": before is None, "diff": tools.clip(diff, 60000)})
 
         out = []
-        for g in assistant.tools:
+        chosen = run.session["tools"]
+        for g in assistant.tools if chosen is None else self.cfg.known_tools(chosen):
             if g == "files":
-                out += tools.file_tools(ws, on_change)
+                out += tools.file_tools(run.roots, on_change)
             elif g == "shell":
-                out += tools.shell_tools(ws, self.cfg.shell)
+                out += tools.shell_tools(run.roots, self.cfg.shell)
             elif g == "web":
                 out += tools.web_tools(self.cfg.search)
             elif g == "custom":
@@ -192,7 +196,7 @@ class Engine:
         """返回 (「本会话都允许」记住的范围, 给用户看的说明)。None 表示每次都要问。"""
         if name in ("write_file", "edit_file"):
             try:
-                p = tools.resolve(Path(run.session["workspace"]), args.get("path", ""))
+                p = run.roots.resolve(args.get("path", ""))
             except ValueError:
                 return None, ""
             home = config.HOME.resolve()
@@ -215,10 +219,11 @@ class Engine:
         if rule == "auto" and not sensitive:
             return None
         scope, label = (None, "") if sensitive else self.scope(run, name, args)
-        if scope and scope in self.allowed.get(sid, ()):
+        granted = self.allowed.get(sid, ())
+        if scope and (scope in granted or scope.split(":")[0] + ":*" in granted):
             return None
         try:
-            detail = tools.preview(Path(run.session["workspace"]), name, args)
+            detail = tools.preview(run.roots, name, args)
         except (ValueError, KeyError, OSError) as e:
             return {"error": str(e)}
         id, fut = uuid.uuid4().hex, asyncio.get_running_loop().create_future()
@@ -254,8 +259,9 @@ class Engine:
         if sid in self.runs:
             raise RuntimeError("上一条还没做完")
         s = self.store.session(sid)
-        if not Path(s["workspace"]).is_dir():
-            raise RuntimeError(f"文件夹不存在：{s['workspace']}")
+        for p in [s["workspace"], *(f["path"] for f in s["folders"])]:
+            if not Path(p).is_dir():
+                raise RuntimeError(f"文件夹不存在：{p}")
         if s["title"] == "新对话":
             self.store.q("UPDATE sessions SET title=? WHERE id=?", " ".join(text.split())[:40], sid)
         run = self.runs[sid] = Run(s)
@@ -279,6 +285,8 @@ class Engine:
         finally:
             self.runs.pop(sid, None)
             self.emit(sid, {"type": "done"})
+            if not self.listeners.get(sid):          # 没人在看，标成未读
+                self.store.q("UPDATE sessions SET unread=1 WHERE id=?", sid)
             self.emit_state(sid)
 
     async def _turn(self, run, text):
@@ -299,7 +307,12 @@ class Engine:
         async def tool_error(tool, args, tool_context, error):
             return {"error": friendly(error)}      # 之后同样会走 after_tool
 
-        prompt = BASE.format(workspace=run.session["workspace"], today=datetime.date.today().isoformat()) + a.instruction
+        extra = [f"- {f['path']}" + ("（只读）" if f.get("readonly") else "") for f in run.session["folders"]]
+        folders = "用户还添加了这些文件夹，访问时用绝对路径：\n" + "\n".join(extra) + "\n" if extra else ""
+        prompt = BASE.format(workspace=run.session["workspace"], today=datetime.date.today().isoformat(), folders=folders) + a.instruction
+        project = run.session["project"] and self.store.row("projects", run.session["project"])
+        if project and project["instruction"]:
+            prompt += f"\n\n这个对话属于项目「{project['name']}」，用户给项目写的说明：\n{project['instruction']}"
         agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: prompt,   # 用函数，避免花括号被当成变量
                          tools=await self.build_tools(run, a), before_tool_callback=before_tool,
                          after_tool_callback=after_tool, on_tool_error_callback=tool_error)
@@ -348,30 +361,64 @@ class Engine:
         await self.adk_sessions.delete_session(app_name=APP, user_id=USER, session_id=sid)
 
     # ---- 定时任务 ----
-    def due(self, now):
-        day = now.date().isoformat()
+    def import_tasks(self):
+        """以前写在 config.yaml 里的 tasks，每个名字只导入一次；之后都在界面里管理。"""
+        done = set(self.store.get("imported_tasks", []))
         for t in self.cfg.tasks:
-            row = self.store.one("SELECT day FROM task_runs WHERE name=?", t.name)
-            if now.isoweekday() in t.days and now.strftime("%H:%M") >= t.at and (not row or row["day"] != day):
-                yield t
+            if t.name not in done:
+                self.save_schedule(None, dict(name=t.name, prompt=t.prompt, project=None, assistant=t.assistant, model=t.model, kind="days", at=t.at, days=t.days, every=None, allow=[], enabled=1))
+                done.add(t.name)
+        self.store.put("imported_tasks", sorted(done))
 
-    def run_task(self, t):
-        import datetime
-        self.store.q("INSERT OR REPLACE INTO task_runs VALUES(?,?)", t.name, datetime.date.today().isoformat())
-        a = self.cfg.get_assistant(t.assistant or self.cfg.default_assistant)
-        ws = Path(t.workspace).expanduser() if t.workspace else self.cfg.workspace_path()
-        s = self.store.new_session(ws, a.id, t.model or a.model or self.cfg.default_model, title=t.name, task=t.name)
-        self.send(s["id"], t.prompt)
+    def save_schedule(self, id, v):
+        old = self.store.row("schedules", id) if id else {}
+        s = {**old, **v}
+        nxt = schedule.next_run(s, datetime.now()) if s["enabled"] else None
+        if s["enabled"] and not nxt:
+            raise ValueError("这个时间已经过了")
+        v = {**v, "next": nxt and nxt.timestamp(), "error": None}
+        return self.store.update("schedules", id, **v) if id else self.store.insert("schedules", **v)
+
+    def start_schedule(self, s):
+        """跑一次，返回新对话。"""
+        p = s["project"] and self.store.row("projects", s["project"])
+        a = self.cfg.get_assistant(s["assistant"] or (p and p["assistant"])) or self.cfg.get_assistant(self.cfg.default_assistant)
+        model = next((m for m in (s["model"], p and p["model"], a.model) if m and self.cfg.get_model(m)), self.default_model())
+        ses = self.store.new_session(p["workspace"] if p else self.cfg.workspace_path(), a.id, model, title=f"{datetime.now():%m-%d %H:%M} {s['name']}", task=s["id"],
+                                     folders=p["folders"] if p else (), tools=p["tools"] if p else None, project=p and p["id"])
+        self.allowed[ses["id"]] = set(s["allow"])
+        self.store.update("schedules", s["id"], last=time.time(), last_session=ses["id"], error=None)
+        try:
+            self.send(ses["id"], s["prompt"])
+        except RuntimeError as e:
+            self.store.delete_session(ses["id"])
+            self.store.update("schedules", s["id"], last_session=None, error=str(e))
+            raise
+        return self.store.session(ses["id"])
+
+    def tick(self, now):
+        for s in self.store.rows("schedules", "WHERE enabled=1 AND next<=?", now.timestamp()):
+            if s["last_session"] in self.runs:
+                continue                                # 上一次还没跑完（或在等确认），不叠加，跑完再补
+            nxt = schedule.next_run(s, now)
+            self.store.update("schedules", s["id"], next=nxt and nxt.timestamp(), enabled=int(bool(nxt)))
+            try:
+                self.start_schedule(s)
+            except Exception:
+                log.exception("schedule %s failed", s["name"])
 
     async def scheduler(self):
-        import datetime
         while True:
-            for t in list(self.due(datetime.datetime.now())):
-                try:
-                    self.run_task(t)
-                except Exception:
-                    log.exception("task %s failed", t.name)
-            await asyncio.sleep(20)
+            try:
+                self.tick(datetime.now())
+            except Exception:
+                log.exception("scheduler")
+            await asyncio.sleep(15)
+
+    def delete_project(self, id):
+        self.store.q("UPDATE sessions SET project=NULL WHERE project=?", id)
+        self.store.q("UPDATE schedules SET project=NULL, enabled=0, next=NULL, error='所属项目已删除，请重新选择项目后再开启' WHERE project=?", id)
+        self.store.q("DELETE FROM projects WHERE id=?", id)
 
     async def close(self):
         for r in list(self.runs.values()):

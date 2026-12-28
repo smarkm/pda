@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 const call = name => (...a) => ipcRenderer.invoke(name, ...a);
 contextBridge.exposeInMainWorld('desktop', {
   pickFolder: call('pick-folder'),
+  reveal: call('reveal'),
+  badge: n => ipcRenderer.send('badge', n),
   onStatus: f => ipcRenderer.on('status', (_, text) => f(text)),
   term: {
     open: call('term-open'), list: call('term-list'), write: call('term-write'), resize: call('term-resize'),

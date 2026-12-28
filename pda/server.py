@@ -1,29 +1,85 @@
 """本机 HTTP 接口。只监听 127.0.0.1，且每次启动换一个随机口令。"""
-import asyncio, json, secrets
+import asyncio, json, re, secrets
+from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from . import config, discover
+from . import config, discover, files
 from .engine import Engine, build_model, friendly
 
+TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
 STATIC = Path(__file__).parent / "static"
 
 
+class Folder(BaseModel):
+    path: str
+    readonly: bool = False
+
+
 class NewSession(BaseModel):
+    folders: list[Folder] = []
+    tools: Optional[list[str]] = None
+    project: Optional[str] = None
     workspace: Optional[str] = None
     assistant: Optional[str] = None
     model: Optional[str] = None
 
 
 class Patch(BaseModel):
+    folders: Optional[list[Folder]] = None
+    tools: Optional[list[str]] = None
     assistant: Optional[str] = None
     model: Optional[str] = None
+    title: Optional[str] = None
+    project: Optional[str] = None
+
+
+class Project(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    workspace: str
+    folders: list[Folder] = []
+    tools: Optional[list[str]] = None
+    assistant: Optional[str] = None
+    model: Optional[str] = None
+    instruction: str = ""
+
+
+class Schedule(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    prompt: str = Field(min_length=1)
+    project: Optional[str] = None
+    assistant: Optional[str] = None
+    model: Optional[str] = None
+    kind: Literal["days", "hours", "once"]
+    at: Optional[str] = None
+    days: list[int] = []
+    every: Optional[int] = None
+    allow: list[Literal["write", "cmd:*", "host:*"]] = []      # 无人看管时不用再问的操作
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def times(self):
+        if self.kind == "days" and not (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", self.at or "") and self.days and set(self.days) <= set(range(1, 8))):
+            raise ValueError("请选好时间和星期")
+        if self.kind == "hours" and not (self.every and 1 <= self.every <= 168):
+            raise ValueError("间隔要在 1 到 168 小时之间")
+        if self.kind == "once":
+            try:
+                self.at = datetime.fromisoformat(self.at or "").replace(tzinfo=None).isoformat(timespec="minutes")
+            except ValueError:
+                raise ValueError("请选好日期和时间")
+        return self
+
+
+class Enabled(BaseModel):
+    enabled: bool
 
 
 class Message(BaseModel):
@@ -63,6 +119,12 @@ def create_app(token: str) -> FastAPI:
         await app.state.e.close()
 
     app = FastAPI(lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(req, x):
+        names = {"name": "名字", "prompt": "要做的事"}
+        msg = "；".join(dict.fromkeys(i["msg"].removeprefix("Value error, ") if i["type"] == "value_error" else f"请检查「{names.get(i['loc'][-1], i['loc'][-1])}」" for i in x.errors()))
+        return JSONResponse({"detail": msg}, 400)
     cookie = "pda_" + secrets.token_hex(4)
 
     @app.middleware("http")
@@ -81,7 +143,8 @@ def create_app(token: str) -> FastAPI:
         if not secrets.compare_digest(req.cookies.get(cookie, ""), token):
             return JSONResponse({"detail": "请从应用里打开，或使用启动时显示的完整链接"}, 401)
         r = await call_next(req)
-        r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        r.headers["X-Content-Type-Options"] = "nosniff"
+        r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox" if req.url.path == "/api/fs/raw" else "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -92,6 +155,19 @@ def create_app(token: str) -> FastAPI:
         if not s:
             raise HTTPException(404, "没有这个对话")
         return s
+
+    def clean_folders(main, folders):
+        """检查并整理挂载的文件夹；重复的和主文件夹本身会去掉。"""
+        out, seen = [], {Path(main).resolve()}
+        for f in folders:
+            p = Path(f.path).expanduser()
+            if not p.is_absolute() or not p.is_dir():
+                raise HTTPException(400, f"文件夹不存在：{f.path}")
+            p = p.resolve()
+            if p not in seen:
+                seen.add(p)
+                out.append({"path": str(p), "readonly": f.readonly})
+        return out
 
     def last_workspace():
         """上次用的文件夹；没有就用默认的。"""
@@ -109,14 +185,15 @@ def create_app(token: str) -> FastAPI:
             more = [{"id": f"{m.id}::{x['name']}", "name": x["label"], "source": m.id} for x in e().found(m) if x["shown"] and not x["current"]]
             models += [{"id": m.id, "name": m.name, "source": m.id, "ready": ready, "model": m.model.split("/", 1)[1]}, *({**x, "ready": ready} for x in more)]
         return {"models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
-                "assistants": [{"id": a.id, "name": a.name, "model": a.model} for a in c.assistants],
+                "assistants": [{"id": a.id, "name": a.name, "model": a.model, "tools": a.tools} for a in c.assistants],
                 "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": last_workspace(),
                 "home": str(config.HOME), "keys": {k: bool(config.get_key(k)) for k in config.key_names(c)},
-                "tasks": [{"name": t.name, "at": t.at} for t in c.tasks], "mcp": list(c.mcp)}
+                "mcp": list(c.mcp),
+                "tools": [{"id": k, "name": v} for k, v in TOOL_NAMES.items()] + [{"id": "mcp:" + n, "name": n} for n in c.mcp]}
 
     @app.get("/api/sessions")
     def sessions():
-        return [{**s, "state": e().state(s["id"])} for s in e().store.q("SELECT * FROM sessions ORDER BY updated DESC LIMIT 200")]
+        return [{**s, "state": e().state(s["id"])} for s in e().store.sessions("ORDER BY updated DESC LIMIT 200")]
 
     @app.post("/api/sessions")
     def new(b: NewSession):
@@ -125,11 +202,100 @@ def create_app(token: str) -> FastAPI:
         if not ws.is_absolute() or not ws.is_dir():
             raise HTTPException(400, f"文件夹不存在：{ws}")
         a = c.get_assistant(b.assistant or c.default_assistant) or c.get_assistant(c.default_assistant)
-        return e().store.new_session(ws.resolve(), a.id, b.model or a.model or e().default_model())
+        return e().store.new_session(ws.resolve(), a.id, b.model or a.model or e().default_model(),
+                                     project=project_id(b.project), folders=clean_folders(ws, b.folders), tools=None if b.tools is None else c.known_tools(b.tools))
+
+    def project_id(id):
+        if id and not e().store.row("projects", id):
+            raise HTTPException(404, "没有这个项目")
+        return id or None
+
+    def project_values(b: Project):
+        ws = Path(b.workspace).expanduser()
+        if not ws.is_absolute() or not ws.is_dir():
+            raise HTTPException(400, f"文件夹不存在：{b.workspace}")
+        return {**b.model_dump(), "workspace": str(ws.resolve()), "folders": clean_folders(ws, b.folders), "tools": None if b.tools is None else e().cfg.known_tools(b.tools)}
+
+    @app.get("/api/projects")
+    def projects():
+        return e().store.rows("projects")
+
+    @app.post("/api/projects")
+    def new_project(b: Project):
+        p = e().store.insert("projects", **project_values(b))
+        # 同一个文件夹里已有的散对话一起归进来
+        e().store.q("UPDATE sessions SET project=? WHERE project IS NULL AND workspace=? AND task IS NULL", p["id"], p["workspace"])
+        return p
+
+    @app.put("/api/projects/{pid}")
+    def edit_project(pid: str, b: Project):
+        project_id(pid)
+        return e().store.update("projects", pid, **project_values(b))
+
+    @app.delete("/api/projects/{pid}")
+    def delete_project(pid: str):
+        e().delete_project(pid)
+        return {"ok": True}
+
+    def one_schedule(id):
+        s = e().store.row("schedules", id)
+        if not s:
+            raise HTTPException(404, "没有这个定时任务")
+        return s
+
+    def save_schedule(id, v):
+        try:
+            return e().save_schedule(id, v)
+        except ValueError as x:
+            raise HTTPException(400, str(x))
+
+    @app.get("/api/schedules")
+    def schedules():
+        live = {s["id"] for s in e().store.q("SELECT id FROM sessions WHERE task IS NOT NULL")}
+        return [{**s, "last_session": s["last_session"] if s["last_session"] in live else None, "state": e().state(s["last_session"])} for s in e().store.rows("schedules")]
+
+    @app.post("/api/schedules")
+    async def new_schedule(b: Schedule):
+        project_id(b.project)
+        return save_schedule(None, b.model_dump())
+
+    @app.put("/api/schedules/{id}")
+    async def edit_schedule(id: str, b: Schedule):
+        one_schedule(id), project_id(b.project)
+        return save_schedule(id, b.model_dump())
+
+    @app.patch("/api/schedules/{id}")
+    async def toggle_schedule(id: str, b: Enabled):
+        one_schedule(id)
+        return save_schedule(id, {"enabled": b.enabled})
+
+    @app.delete("/api/schedules/{id}")
+    async def delete_schedule(id: str):
+        e().store.q("DELETE FROM schedules WHERE id=?", id)
+        return {"ok": True}
+
+    @app.post("/api/schedules/{id}/run")
+    async def run_schedule(id: str):
+        s = one_schedule(id)
+        if s["last_session"] in e().runs:
+            raise HTTPException(409, "上一次还没跑完")
+        try:
+            return e().start_schedule(s)
+        except RuntimeError as x:
+            raise HTTPException(409, str(x))
 
     @app.patch("/api/sessions/{sid}")
     def patch(sid: str, b: Patch):
-        need(sid)
+        s = need(sid)
+        if b.folders is not None:
+            e().store.setup(sid, folders=clean_folders(s["workspace"], b.folders))
+            e().allowed.get(sid, set()).discard("write")      # 之前的「都允许改文件」不自动扩大到新文件夹
+        if "tools" in b.model_fields_set:                      # 传 null 表示恢复成助手默认
+            e().store.setup(sid, tools=None if b.tools is None else e().cfg.known_tools(b.tools))
+        if b.title and b.title.strip():
+            e().store.q("UPDATE sessions SET title=? WHERE id=?", b.title.strip()[:80], sid)
+        if "project" in b.model_fields_set:
+            e().store.q("UPDATE sessions SET project=? WHERE id=?", project_id(b.project), sid)
         if b.assistant and e().cfg.get_assistant(b.assistant):
             e().store.q("UPDATE sessions SET assistant=? WHERE id=?", b.assistant, sid)
         if b.model and e().cfg.get_model(b.model):
@@ -171,6 +337,7 @@ def create_app(token: str) -> FastAPI:
 
         async def stream():
             q = asyncio.Queue()
+            e().store.q("UPDATE sessions SET unread=0 WHERE id=?", sid)
             e().listeners.setdefault(sid, set()).add(q)
             out = lambda d: (f"id: {d['seq']}\n" if "seq" in d else "") + f"data: {json.dumps(d, ensure_ascii=False, default=str)}\n\n"
             try:
@@ -194,6 +361,36 @@ def create_app(token: str) -> FastAPI:
             raise HTTPException(409, str(x))
         return {"ok": True}
 
+    def fs(f, *args):
+        try:
+            return f(*args)
+        except (ValueError, OSError) as x:
+            raise HTTPException(400, str(x) if isinstance(x, ValueError) else (x.strerror or str(x)))
+
+    @app.get("/api/fs/list")
+    def fs_list(root: str, path: str = ""):
+        return fs(files.listing, root, path)
+
+    @app.get("/api/fs/search")
+    def fs_search(root: str, q: str):
+        return fs(files.search, root, q)
+
+    @app.get("/api/fs/index")
+    def fs_index(root: str):
+        return fs(files.index, root)
+
+    @app.get("/api/fs/read")
+    def fs_read(root: str, path: str):
+        return fs(files.read, root, path)
+
+    @app.get("/api/fs/raw")
+    def fs_raw(root: str, path: str):
+        p = fs(files.locate, root, path)
+        t = files.image_type(p)
+        if not t:
+            raise HTTPException(400, "只能预览图片")
+        return FileResponse(p, media_type=t)
+
     @app.get("/api/config")
     def get_config():
         return {"text": config.CONFIG.read_text("utf-8")}
@@ -203,6 +400,7 @@ def create_app(token: str) -> FastAPI:
         try:
             e().cfg = config.save(b.text)
             e().apply_proxy()
+            e().import_tasks()
         except ValidationError as x:
             raise HTTPException(400, "\n".join(f"{'.'.join(map(str, i['loc']))}：{i['msg'].removeprefix('Value error, ')}" for i in x.errors()))
         except Exception as x:

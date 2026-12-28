@@ -127,7 +127,7 @@ def test_stop_kills_command(tmp_path):
 
 def test_command_env_and_timeout(tmp_path, monkeypatch):
     monkeypatch.setenv("FOO_API_KEY", "sekret")
-    sh = tools.shell_tools(tmp_path, config.Shell(timeout=1))[0]
+    sh = tools.shell_tools(tools.Roots(tmp_path), config.Shell(timeout=1))[0]
     r = asyncio.run(sh("env; exit 3"))
     assert r["exit_code"] == 3 and "sekret" not in r["output"]
     assert "超过" in asyncio.run(sh("sleep 5"))["error"]
@@ -214,17 +214,84 @@ def test_diagnose(monkeypatch):
     assert "本地网络" in go("http://nope-nope.local:11434")
 
 
-def test_schedule(tmp_path):
+def test_mounted_folders(tmp_path):
+    main, rw, ro, out = (tmp_path / x for x in ("main", "rw", "ro", "out"))
+    for d in (main, rw, ro, out): d.mkdir(); (d / "f.txt").write_text(d.name + "内容")
+    async def go(e, _):
+        s = e.store.new_session(main, "general", "local", folders=[{"path": str(rw), "readonly": False}, {"path": str(ro), "readonly": True}])
+        ev, asked = await turn(e, s["id"], call("read_file", path=str(ro / "f.txt")), call("write_file", path=str(ro / "x"), content="1"), call("write_file", path=str(rw / "x"), content="1"),
+                               call("read_file", path=str(out / "f.txt")), call("list_files", path=str(rw)), "完", choices=[("once",)])
+        r = results(ev)
+        assert asked == 1 and "ro内容" in r[0] and "只读" in r[1] and (rw / "x").exists() and "只能访问" in r[3] and str(rw / "f.txt") in r[4]
+        assert next(x for x in ev if x["type"] == "change")["path"] == str(rw / "x")
+        assert str(ro) + "（只读）" in json.dumps(fake_llm.requests[-1], ensure_ascii=False)
+    run(go, tmp_path)
+    r = tools.Roots(main, [{"path": str(main / "in"), "readonly": True}])
+    with pytest.raises(ValueError, match="只读"): r.resolve("in/x", write=True)
+    p = tools.sandbox_profile(r, True)
+    assert p.index(f'allow file-write* (subpath "{main}")') < p.index(f'deny file-write* (subpath "{main}/in")')
+
+
+def test_session_tools(tmp_path):
     async def go(e, sid):
-        day = datetime.datetime(2026, 12, 29)     # 周二
-        assert not list(e.due(day.replace(hour=8, minute=29)))
-        t, = e.due(day.replace(hour=12))
-        e.store.q("INSERT INTO task_runs VALUES('简报','2026-12-29')")
-        assert not list(e.due(day.replace(hour=13)))
-        e.run_task(t); await next(iter(e.runs.values())).task
-        s = e.store.one("SELECT * FROM sessions WHERE task='简报'")
-        assert any(x["type"] == "assistant" for x in e.store.events(s["id"]))
-    run(go, tmp_path, tasks=[{"name": "简报", "at": "08:30", "days": [2], "prompt": "hi"}])
+        names = lambda: {t["function"]["name"] for t in fake_llm.requests[-1].get("tools", [])}
+        await turn(e, sid, "x"); assert {"run_command", "read_file"} <= names()
+        e.store.setup(sid, tools=["web", "mcp:gone"]); await turn(e, sid, "x"); assert names() == {"fetch_url"}
+        e.store.setup(sid, tools=[]); await turn(e, sid, "x"); assert not names()
+        e.store.setup(sid, tools=None); await turn(e, sid, "x"); assert "run_command" in names()
+    run(go, tmp_path)
+
+
+def test_old_database(tmp_path):
+    import sqlite3
+    from pda.store import Store
+    db = sqlite3.connect(tmp_path / "a.db")
+    db.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, workspace TEXT, assistant TEXT, model TEXT, task TEXT, created REAL, updated REAL)")
+    db.execute("INSERT INTO sessions VALUES('a','t','/tmp','general','local',NULL,1,1)"); db.commit(); db.close()
+    s = Store(tmp_path / "a.db").session("a")
+    assert s["folders"] == [] and s["tools"] is None
+
+
+def test_next_run():
+    from pda.schedule import next_run
+    D = datetime.datetime; tue = D(2026, 12, 29, 8, 30)      # 周二
+    day = {"kind": "days", "at": "08:30", "days": [1, 2, 3, 4, 5]}
+    assert next_run(day, tue - datetime.timedelta(minutes=1)) == tue
+    assert next_run(day, tue) == D(2026, 12, 30, 8, 30)
+    assert next_run(day, D(2027, 1, 1, 9)) == D(2027, 1, 4, 8, 30)       # 周五之后是周一
+    assert next_run({**day, "days": [2]}, tue) == D(2027, 1, 5, 8, 30)
+    assert next_run({"kind": "hours", "every": 6}, tue) == D(2026, 12, 29, 14, 30)
+    assert next_run({"kind": "once", "at": "2026-12-29T08:30"}, tue) is None
+
+
+def test_schedule_runs(tmp_path):
+    def add(e, **kw): return e.save_schedule(None, {**dict(name="简报", prompt="hi", project=None, assistant=None, model=None, kind="days", at="08:30", days=[1, 2, 3, 4, 5, 6, 7], every=None, allow=[], enabled=1), **kw})
+    later = lambda **k: datetime.datetime.now() + datetime.timedelta(**k)
+    async def go(e, sid):
+        old = e.store.rows("schedules"); assert [s["name"] for s in old] == ["旧任务"] and old[0]["days"] == [2]      # 从配置导入
+        e.import_tasks(); assert len(e.store.rows("schedules")) == 1
+        e.store.update("schedules", old[0]["id"], enabled=0)
+        d = tmp_path / "proj"; d.mkdir()
+        p = e.store.insert("projects", name="片子", workspace=str(d), folders=[], tools=None, assistant=None, model=None, instruction="只用中文")
+        cmd = 'x [[{"name":"write_file","args":{"path":"a","content":"1"}},{"name":"run_command","args":{"command":"echo 1"}},"完"]]'
+        s = add(e, project=p["id"], prompt=cmd, allow=["write"])
+        e.tick(datetime.datetime.now()); assert not e.runs                                  # 没到点
+        e.tick(later(days=2)); sess = e.store.row("schedules", s["id"])["last_session"]
+        while not e.runs[sess].pending: await asyncio.sleep(.02)
+        assert (d / "a").exists()                                                            # 允许的改文件没问，命令还是问了
+        e.tick(later(days=9)); assert len(e.runs) == 1                                       # 等确认时不叠加
+        e.decide(sess, next(iter(e.runs[sess].pending)), "deny"); await e.runs[sess].task
+        got = e.store.session(sess); assert got["project"] == p["id"] and got["unread"] == 1 and got["workspace"] == str(d)
+        assert "只用中文" in json.dumps(fake_llm.requests[-1], ensure_ascii=False)
+        o = add(e, kind="once", at=later(hours=1).isoformat(timespec="minutes"))
+        e.store.update("schedules", s["id"], enabled=0)
+        e.tick(later(hours=2)); assert not e.store.row("schedules", o["id"])["enabled"]; await next(iter(e.runs.values())).task
+        with pytest.raises(ValueError, match="过了"): add(e, kind="once", at="2020-01-01T00:00")
+        d.rename(tmp_path / "gone")
+        with pytest.raises(RuntimeError): e.start_schedule(e.store.row("schedules", s["id"]))
+        assert "不存在" in e.store.row("schedules", s["id"])["error"]
+        e.delete_project(p["id"]); assert e.store.session(sess)["project"] is None and "删除" in e.store.row("schedules", s["id"])["error"]
+    run(go, tmp_path, tasks=[{"name": "旧任务", "at": "08:30", "days": [2], "prompt": "hi"}])
 
 
 def test_default_workspace_follows_repo():
@@ -252,5 +319,27 @@ def test_http_guard():
         assert c.get("/api/info", headers={"host": "evil.com"}).status_code == 403
         assert c.post("/api/sessions", json={}, headers={"origin": "http://127.0.0.1:2"}).status_code == 403
         assert c.put("/api/config", json={"text": "x: 1"}).status_code == 400
-        s = c.post("/api/sessions", json={}).json()
+        d = Path(tempfile.mkdtemp()).resolve(); (d / "sub").mkdir(); (d / "a.md").write_text("# hi"); (d / "p.svg").write_text("<svg/>"); (d / "b.bin").write_bytes(b"\xff\xfe\x00"); (d / "esc").symlink_to("/etc")
+        get = lambda u, **k: c.get("/api/fs/" + u, params={"root": str(d), **k})
+        assert [x["name"] for x in get("list").json()["entries"]][:2] == ["esc", "sub"]
+        assert get("read", path="a.md").json()["content"] == "# hi" and get("read", path="b.bin").json()["kind"] == "binary"
+        assert get("read", path="../x").status_code == get("list", path="esc").status_code == get("read", path="gone").status_code == 400
+        (d / "node_modules").mkdir(); (d / "node_modules/x.js").write_text(""); (d / "sub/deep.txt").write_text("")
+        assert get("index").json()["paths"] == ["a.md", "b.bin", "esc", "p.svg", "sub/", "sub/deep.txt"]
+        assert get("search", q="A MD").json()["files"] == ["a.md"]
+        assert "sandbox" in get("raw", path="p.svg").headers["content-security-policy"] and get("raw", path="a.md").status_code == 400
+        loose = c.post("/api/sessions", json={"workspace": str(d)}).json()
+        p = c.post("/api/projects", json={"name": "P", "workspace": str(d)}).json()
+        assert next(x for x in c.get("/api/sessions").json() if x["id"] == loose["id"])["project"] == p["id"]
+        assert c.patch(f"/api/sessions/{loose['id']}", json={"project": None, "title": "新名字"}).json()["project"] is None
+        bad = c.post("/api/schedules", json={"name": "", "prompt": "x", "kind": "days", "at": "8:30", "days": [1]}); assert bad.status_code == 400 and "名字" in bad.json()["detail"]
+        assert "星期" in c.post("/api/schedules", json={"name": "a", "prompt": "x", "kind": "days", "at": "08:30"}).json()["detail"]
+        t = c.post("/api/schedules", json={"name": "a", "prompt": "x", "kind": "days", "at": "08:30", "days": [1], "project": p["id"]}).json(); assert t["next"]
+        assert c.patch(f"/api/schedules/{t['id']}", json={"enabled": False}).json()["next"] is None
+        assert c.delete(f"/api/projects/{p['id']}").status_code == 200 and c.delete(f"/api/schedules/{t['id']}").status_code == 200
+        s = c.post("/api/sessions", json={"folders": [{"path": str(d)}, {"path": str(d)}], "tools": ["web", "nope"]}).json()
+        assert s["folders"] == [{"path": str(d), "readonly": False}] and s["tools"] == ["web"]
+        assert c.patch(f"/api/sessions/{s['id']}", json={"folders": [{"path": "/no/such"}]}).status_code == 400
+        s = c.patch(f"/api/sessions/{s['id']}", json={"folders": [], "tools": None}).json()
+        assert s["folders"] == [] and s["tools"] is None
         assert c.delete(f"/api/sessions/{s['id']}").status_code == 200

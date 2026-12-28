@@ -118,6 +118,9 @@ class Config(Strict):
     def get_assistant(self, id):
         return next((a for a in self.assistants if a.id == id), None)
 
+    def known_tools(self, groups) -> list[str]:
+        return [g for g in groups if g in TOOL_GROUPS or (g.startswith("mcp:") and g[4:] in self.mcp)]
+
     def permission(self, tool: str) -> str:
         for pattern, value in self.permissions.items():
             if fnmatch.fnmatchcase(tool, pattern):
