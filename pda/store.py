@@ -91,6 +91,18 @@ class Store:
     def events(self, session, after=0):
         return [{"seq": r["seq"], **json.loads(r["data"])} for r in self.q("SELECT * FROM events WHERE session=? AND seq>? ORDER BY seq", session, after)]
 
+    def set_event(self, seq, **values):
+        with self.lock:
+            r = self.db.execute("SELECT data FROM events WHERE seq=?", (seq,)).fetchone()
+            if r:
+                self.db.execute("UPDATE events SET data=? WHERE seq=?", (json.dumps({**json.loads(r["data"]), **values}, ensure_ascii=False), seq))
+
+    def truncate(self, session, seq):
+        """删掉从 seq 起的对话记录。文件改动的记录留着，之后还能撤销。"""
+        for x in self.events(session, seq - 1):
+            if x["type"] not in ("change", "reverted"):
+                self.q("DELETE FROM events WHERE seq=?", x["seq"])
+
     def add_change(self, session, path, before, after):
         id = uuid.uuid4().hex
         self.q("INSERT INTO changes VALUES(?,?,?,?,?,?,0)", id, session, str(path), before, after, time.time())

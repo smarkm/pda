@@ -1,4 +1,4 @@
-import argparse, logging, secrets, socket, sys, threading, time, webbrowser
+import argparse, json, logging, secrets, socket, sys, threading, time, webbrowser
 
 import uvicorn
 
@@ -22,6 +22,7 @@ def main():
     app, restart = create_app(token), threading.Event()
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1))
     if a.child:
+        app.state.notify = lambda n: print("NOTIFY " + json.dumps(n, ensure_ascii=False), flush=True)      # 由桌面外壳弹
         def watch():
             for line in sys.stdin:
                 if line.strip() == "restart":
@@ -31,7 +32,7 @@ def main():
 
         def restart_when_idle():
             restart.wait()
-            while app.state.e.runs:
+            while app.state.e.runs or app.state.e.redoing:
                 time.sleep(.3)
             server.should_exit = True
         threading.Thread(target=watch, daemon=True).start()

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Notification, dialog, ipcMain, session, shell, systemPreferences } = require('electron');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), path = require('path'), readline = require('readline'), vm = require('vm');
 
@@ -8,6 +8,12 @@ const RESTART = 75;                     // 引擎按要求退出、等着被重�
 let engine = null, win = null, origin = null, port = 0, env = process.env;
 const fromUI = e => { try { return !!origin && new URL(e.senderFrame.url).origin === origin; } catch { return false; } };
 const terms = require('./terminal.js')({ ipcMain, python, allowed: fromUI, env: () => env, send: (...a) => { if (win && !win.isDestroyed()) win.webContents.send(...a); } });
+const hash = () => { try { return new URL(win.webContents.getURL()).hash.slice(1); } catch { return ''; } };
+const notices = require('./notify.js')({
+  Notification, bounce: () => app.dock?.bounce('informational'),
+  looking: id => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused() && hash() === id,
+  open: id => { if (win?.isMinimized()) win.restore(); show(); app.focus({ steal: true }); if (id) win?.webContents.send('open-session', id); },
+});
 let quitting = false, relaunch = false, log = '';
 
 app.setName('PDA');
@@ -17,6 +23,15 @@ else {
   app.whenReady().then(async () => {
     env = { ...process.env, PATH: await loginPath() };
     if (!fs.existsSync(python)) return failed('还没安装依赖。请在终端里进入仓库运行一次：zsh start.command');
+    // 网页权限：只有自己的界面能用麦克风（不含摄像头）和剪贴板，其余一律不给
+    const ours = u => { try { return !!origin && new URL(u).origin === origin; } catch { return false; } }, plain = p => ['clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(p);
+    session.defaultSession.setPermissionCheckHandler((_, p, from, d) => ours(from) && (plain(p) || (p === 'media' && d.mediaType === 'audio')));
+    session.defaultSession.setPermissionRequestHandler(async (wc, p, ok, d) => {
+      if (!ours(d.requestingUrl || wc.getURL())) return ok(false);
+      if (p !== 'media') return ok(plain(p));
+      if ((d.mediaTypes || []).some(t => t !== 'audio')) return ok(false);
+      ok(process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone').catch(() => false));
+    });
     watch();
     enqueue(async () => { if (await installDeps()) start(); });
   });
@@ -50,7 +65,10 @@ function start() {
   e.stderr.on('data', d => { process.stderr.write(d); log = (log + d).slice(-2500); });
   e.on('error', x => { log = x.message; ended(null); });
   e.on('close', ended);
-  readline.createInterface({ input: e.stdout }).on('line', l => { if (l.startsWith('READY ')) open(l.slice(6)); });
+  readline.createInterface({ input: e.stdout }).on('line', l => {
+    if (l.startsWith('READY ')) open(l.slice(6));
+    else if (l.startsWith('NOTIFY ')) try { notices.show(JSON.parse(l.slice(7))); } catch (x) { console.error(x); }
+  });
   function ended(code) {
     if (engine !== e) return;
     engine = null;
@@ -67,6 +85,7 @@ function window_() {
   // 应用窗口只显示自己的界面；外部链接一律交给系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, u) => { if (new URL(u).origin !== origin) e.preventDefault(); });
+  win.on('focus', () => notices.close(hash()));      // 已经看到了，收起通知
   // 关窗口只是隐藏，定时任务继续跑；⌘Q 才真正退出
   win.on('close', e => { if (process.platform === 'darwin' && !quitting) { e.preventDefault(); win.hide(); } });
   return win;
@@ -100,7 +119,7 @@ function snapshot() {
   const add = f => { try { out.set(path.relative(root, f), crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex')); } catch {} };
   const walk = d => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name); if (x.isDirectory()) { if (x.name !== '__pycache__') walk(p); } else if (/\.(py|yaml|js|css|html)$/.test(x.name)) add(p); } };
   walk(path.join(root, 'pda'));
-  for (const f of ['requirements.txt', 'desktop/main.js', 'desktop/preload.js', 'desktop/terminal.js']) add(path.join(root, f));
+  for (const f of ['requirements.txt', 'desktop/main.js', 'desktop/preload.js', 'desktop/terminal.js', 'desktop/notify.js']) add(path.join(root, f));
   return out;
 }
 function watch() {
@@ -120,7 +139,7 @@ async function changed() {
 
   // 先确认新代码能加载，再动正在用的旧版
   if (shellChanged) {
-    try { for (const f of ['main.js', 'preload.js', 'terminal.js']) new vm.Script(`(function(){${fs.readFileSync(path.join(__dirname, f), 'utf8')}\n})`, { filename: f }); }
+    try { for (const f of ['main.js', 'preload.js', 'terminal.js', 'notify.js']) new vm.Script(`(function(){${fs.readFileSync(path.join(__dirname, f), 'utf8')}\n})`, { filename: f }); }
     catch (e) { return trouble('新代码有错，没有重启', e.stack.split('\n').slice(0, 5).join('\n')); }
     relaunch = true;
   }
@@ -155,6 +174,8 @@ ipcMain.handle('trash', async (e, paths) => {
   }
   return failed;
 });
+ipcMain.on('seen', (e, id) => { if (fromUI(e) && win?.isFocused()) notices.close(String(id)); });
+ipcMain.handle('notify-test', e => fromUI(e) ? notices.test() : '');
 ipcMain.on('badge', (e, n) => { if (fromUI(e) && process.platform === 'darwin') app.dock.setBadge(n > 0 ? String(Math.min(n | 0, 99)) : ''); });
 app.on('activate', show);
 app.on('window-all-closed', () => app.quit());

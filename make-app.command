@@ -11,7 +11,8 @@ echo "正在生成 PDA.app…"
 ditto desktop/node_modules/electron/dist/Electron.app "$TMP"
 P="$TMP/Contents/Info.plist"
 for kv in CFBundleName=PDA CFBundleDisplayName=PDA CFBundleIdentifier=local.smark.pda CFBundleIconFile=pda.icns \
-          "NSLocalNetworkUsageDescription=用来连接局域网里的模型服务，例如 Ollama。"; do
+          "NSLocalNetworkUsageDescription=用来连接局域网里的模型服务，例如 Ollama。" \
+          "NSMicrophoneUsageDescription=用来语音输入和语音聊天。识别在本机进行，声音不上传。"; do
   plutil -replace "${kv%%=*}" -string "${kv#*=}" "$P"
 done
 cp desktop/icon.icns "$TMP/Contents/Resources/pda.icns"

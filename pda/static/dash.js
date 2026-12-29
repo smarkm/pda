@@ -11,6 +11,7 @@
   const on = () => !view.hidden;
 
   async function show() {
+    window.voice?.away();      // 看板上看不到语音条，不让麦克风在后台开着
     view.hidden = false; body.classList.add('dash'); $('#dashbtn').classList.add('on'); $('#title').textContent = '看板'; $('#ws').hidden = true; $('#showchanges').hidden = true;
     history.replaceState(null, '', '#dash'); sig = ''; window.sidebar.refresh(); await load(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 5000);
   }

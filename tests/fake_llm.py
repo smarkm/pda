@@ -2,7 +2,7 @@
 import json, re, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-requests = []
+requests, DEFAULT = [], ["好的"]
 
 
 class H(BaseHTTPRequestHandler):
@@ -34,7 +34,7 @@ class H(BaseHTTPRequestHandler):
         text = lambda m: m["content"] if isinstance(m["content"], str) else "".join(p.get("text", "") for p in m["content"] or [])
         i = max(i for i, m in enumerate(msgs) if m["role"] == "user")
         found = re.search(r"\[\[(.*)\]\]", text(msgs[i]), re.S)
-        steps = json.loads("[" + found[1] + "]") if found else ["好的"]
+        steps = json.loads("[" + found[1] + "]") if found else DEFAULT
         n = sum(m["role"] == "assistant" for m in msgs[i + 1:])
         if found and "__die__" in steps:             # 像 mlx-lm 内存不够时那样：先回 200，处理到一半整个退出
             self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers(); self.wfile.write(b": keepalive 2048/17442\n\n"); return

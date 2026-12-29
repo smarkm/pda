@@ -9,6 +9,7 @@ from google.adk.agents import LlmAgent
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.apps import App
 from google.adk.apps.app import EventsCompactionConfig
+from google.adk.events._rewind_events import get_active_events      # 没有公开版本；依赖里锁定了 ADK 版本
 from google.adk.models.google_llm import Gemini
 from google.adk.models.lite_llm import LiteLlm
 from google.adk.runners import Runner
@@ -19,7 +20,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import abilities, config, discover, net, panels, schedule, tools
+from . import abilities, config, discover, net, panels, schedule, tools, voice
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -86,6 +87,7 @@ class Run:
     def __init__(self, session):
         self.session, self.task, self.pending = session, None, {}
         self.started, self.steps = time.time(), 0
+        self.seq, self.answer, self.marked, self.voice = None, "", False, False            # 用户那条消息的编号；最后的回答，给通知用
         self.roots = tools.Roots(session["workspace"], session["folders"])
 
 
@@ -103,6 +105,9 @@ class Engine:
         self.mcp_lock = asyncio.Lock()
         self.import_tasks()
         self.refreshing: set[str] = set()
+        self.redoing: set[str] = set()
+        self.voice = voice.Voice(self.store)
+        self.notify = None                     # 桌面外壳启动时设置：函数，参数是要弹的通知
 
     # ---- 推送 ----
     def emit(self, sid, data, save=True):
@@ -110,6 +115,17 @@ class Engine:
             data = {"seq": self.store.add_event(sid, data), **data}
         for q in self.listeners.get(sid, ()):
             q.put_nowait(data)
+        return data.get("seq")
+
+    def notify_on(self) -> dict:
+        return {"wait": True, "done": True, "schedule": True, **self.store.get("notify", {})}
+
+    def tell(self, run, kind, text):
+        """kind：wait 等确认，done 做完了。用户正看着这个对话时，由外壳决定不弹。"""
+        s = run.session
+        if self.notify and self.notify_on()["schedule" if kind == "done" and s["task"] else kind]:
+            title = (self.store.session(s["id"]) or s)["title"]
+            self.notify({"id": s["id"], "kind": kind, "title": ("等你确认：" if kind == "wait" else "") + title, "body": " ".join(text.split())[:180]})
 
     def state(self, sid):
         run = self.runs.get(sid)
@@ -266,6 +282,8 @@ class Engine:
         run.pending[id] = fut
         self.emit(sid, {"type": "approval", "id": id, "tool": name, "detail": detail, "session_label": label})
         self.emit_state(sid)
+        what = detail.get("command") or detail.get("path") or args.get("url") or args.get("path") or ""
+        self.tell(run, "wait", {"run_command": "执行命令 ", "write_file": "写文件 ", "edit_file": "改文件 ", "fetch_url": "打开网页 ", "read_file": "读取文件 "}.get(name, f"使用 {name} ") + str(what))
         choice, reason = "deny", "已停止"
         try:
             choice, reason = await fut
@@ -294,17 +312,60 @@ class Engine:
         return True
 
     # ---- 对话 ----
-    def send(self, sid, text):
-        if sid in self.runs:
+    def ready(self, sid):
+        if sid in self.runs or sid in self.redoing:
             raise RuntimeError("上一条还没做完")
         s = self.store.session(sid)
         for p in [s["workspace"], *(f["path"] for f in s["folders"])]:
             if not Path(p).is_dir():
                 raise RuntimeError(f"文件夹不存在：{p}")
+        return s
+
+    async def redo(self, sid, seq, text):
+        """回到某条用户消息之前，用 text 重新来。模型看到的历史一起回退；改过的文件不动。"""
+        s, rows = self.ready(sid), self.store.events(sid)
+        me = next((x for x in rows if x["seq"] == seq and x["type"] == "user"), None)
+        if not me:
+            raise RuntimeError("找不到这条消息，刷新后再试")
+        self.redoing.add(sid)
+        try:
+            if inv := await self.invocation(sid, rows, seq):
+                await Runner(app_name=APP, agent=LlmAgent(name="assistant"), session_service=self.adk_sessions).rewind_async(user_id=USER, session_id=sid, rewind_before_invocation_id=inv)
+            self.store.truncate(sid, seq)
+            if s["title"] == " ".join(me["text"].split())[:40]:
+                self.store.q("UPDATE sessions SET title='新对话' WHERE id=?", sid)      # 标题取自这条消息的，跟着换
+        finally:
+            self.redoing.discard(sid)
+        self.emit(sid, {"type": "reset"}, save=False)
+        self.send(sid, text)
+
+    async def invocation(self, sid, rows, seq):
+        """这条消息（或它之后第一条）在 ADK 里的编号。老对话没记编号，从后往前按内容对。"""
+        ses = await self.adk_sessions.get_session(app_name=APP, user_id=USER, session_id=sid)
+        live = {}
+        for ev in get_active_events(ses.events) if ses else []:
+            t = "".join(p.text or "" for p in ev.content.parts or []) if ev.author == "user" and ev.content else ""
+            if t:
+                live.setdefault(ev.invocation_id, t)
+        users, known = [x for x in rows if x["type"] == "user"], {x["inv"] for x in rows if x.get("inv")}
+        left, found = [(i, t) for i, t in live.items() if i not in known], {}
+        for x in reversed(users):
+            if x.get("inv"):
+                found[x["seq"]] = x["inv"] if x["inv"] in live else None
+                continue
+            k = next((k for k in range(len(left) - 1, -1, -1) if left[k][1] == x["text"]), None)
+            if k is not None:
+                found[x["seq"]] = left[k][0]
+                left = left[:k]
+        return next((found[x["seq"]] for x in users if x["seq"] >= seq and found.get(x["seq"])), None)
+
+    def send(self, sid, text, voice=False):
+        s = self.ready(sid)
         if s["title"] == "新对话":
             self.store.q("UPDATE sessions SET title=? WHERE id=?", " ".join(text.split())[:40], sid)
         run = self.runs[sid] = Run(s)
-        self.emit(sid, {"type": "user", "text": text})
+        run.voice = voice
+        run.seq = self.emit(sid, {"type": "user", "text": text})
         run.task = asyncio.create_task(self._run(run, text))
         self.emit_state(sid)
 
@@ -322,9 +383,12 @@ class Engine:
             status = "stopped"
         except Exception as e:
             log.exception("run failed")
+            run.answer = "出错了：" + friendly(e)
             self.emit(sid, {"type": "error", "text": friendly(e)})
         finally:
             self.runs.pop(sid, None)
+            if status != "stopped":
+                self.tell(run, "done", run.answer or "做完了")
             self.emit(sid, {"type": "done", "status": status, "secs": round(time.time() - run.started), "steps": run.steps})
             if not self.listeners.get(sid):          # 没人在看，标成未读
                 self.store.q("UPDATE sessions SET unread=1 WHERE id=?", sid)
@@ -355,12 +419,17 @@ class Engine:
         project = run.session["project"] and self.store.row("projects", run.session["project"])
         if project and project["instruction"]:
             prompt += f"\n\n这个对话属于项目「{project['name']}」，用户给项目写的说明：\n{project['instruction']}"
+        if run.voice:
+            prompt += "\n\n用户正在用语音跟你聊天，你的回答会被念出来：像说话一样回答，先说结论，一般两三句；不用标题、列表、表格、代码和表情。内容长时只说重点，再问要不要细说。用户的话来自语音识别，可能有同音错字，按意思理解。"
         agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: prompt,   # 用函数，避免花括号被当成变量
                          tools=await self.build_tools(run, a, m.context), before_tool_callback=before_tool,
                          after_tool_callback=after_tool, on_tool_error_callback=tool_error)
         size = {}
         def before_model(callback_context, llm_request):
             size.update(measure(llm_request))
+            if not run.marked:
+                run.marked = True
+                self.store.set_event(run.seq, inv=callback_context.invocation_id)      # 以后「重试」「编辑」要靠它回退
         agent.before_model_callback = before_model
         app = App(name=APP, root_agent=agent, events_compaction_config=EventsCompactionConfig(
             token_threshold=int(m.context * 0.7), event_retention_size=12))
@@ -378,7 +447,7 @@ class Engine:
                 elif any(p.thought and p.text for p in parts):
                     self.emit(sid, {"type": "thinking"}, save=False)
             elif answer.strip() and ev.author != "user":
-                said = True
+                said, run.answer = True, answer
                 self.emit(sid, {"type": "assistant", "text": answer, "model": m.name})
         if not said:
             self.emit(sid, {"type": "notice", "text": await self.why_empty(m, size)})
@@ -474,6 +543,7 @@ class Engine:
 
     async def scheduler(self):
         while True:
+            self.voice.sweep()
             try:
                 self.tick(datetime.now())
             except Exception:

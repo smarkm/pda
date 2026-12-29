@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
@@ -22,11 +22,11 @@
   <div class="body">
     <section id="dash" aria-label="看板" hidden><div class="dtop"><div id="boards"></div><span class="sp"></span><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div><div id="grid"></div></section>
     <div class="col"><section id="chat"><div id="log" aria-live="polite"></div></section>
-  <footer><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
+  <footer><div id="vbar" role="status" hidden><span class="orb"></span><span id="vtext"></span><button id="vcut" title="空格">打断</button><button id="vend">结束</button></div><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
     <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
     <div id="chips"></div>
     <div class="row"><button id="addbtn" class="ghost" popovertarget="addpop" aria-label="文件夹和工具" title="添加文件夹、选择工具">＋</button><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span class="sp"></span>
-      <button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
+      <button id="dictate" class="ghost vb" aria-label="听写" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg></button><button id="talk" class="ghost vb" aria-label="语音聊天" aria-pressed="false" title="语音聊天：说完自动答，念出来"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8.5v3M6.5 5.5v9M10 3v14M13.5 6.5v7M17 8.5v3"/></svg></button><button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
   </div></footer></div>
     <aside id="panel" aria-label="文件和改动" hidden><div id="pgrip"></div>
       <div class="tbar"><div id="ptabs"></div><span class="sp"></span><button id="pmax" class="ghost" aria-label="放大或还原面板" title="放大 / 还原">⤢</button></div>
@@ -43,17 +43,20 @@
   </section>
 </main>
 <dialog id="dlg" aria-label="设置">
-  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="config">配置文件</button></nav>
+  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button></nav>
   <div id="setmain"><header><div><h2 id="settitle"></h2><p class="note" id="setnote"></p></div><button class="ghost" id="dclose" aria-label="关闭">✕</button></header>
     <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div></section>
     <section data-page="models" hidden><div id="sources"></div></section>
     <section data-page="keys" hidden><div id="keys"></div></section>
     <section data-page="app" hidden><div id="ablist"></div></section>
+    <section data-page="voice" hidden><div id="vset"></div></section>
+    <section data-page="notify" hidden><div id="ntlist"></div><div class="line"><button id="nttest">试一下</button><span id="ntmsg" class="msg"></span></div></section>
     <section data-page="config" hidden><textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
       <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div></section>
   </div>
 </dialog>
 <div id="addpop" popover></div><div id="menupop" popover></div>
+<dialog id="redo" class="small" aria-labelledby="redot"><h3 id="redot"></h3><p class="note" id="redon"></p><div class="row end wrap"><button id="redono">取消</button><button id="redogo"></button><button id="redoundo" class="pri">撤销改动，重新来</button></div></dialog>
 <dialog id="ask1" class="small"><form><h3 id="ask1t"></h3><input id="ask1v" class="field" maxlength="80" aria-labelledby="ask1t"><div class="row end"><button type="button" id="ask1no">取消</button><button class="pri">确定</button></div></form></dialog>
 <dialog id="projdlg" class="form"><h2 id="projt"></h2>
   <label>名字<input id="pname" class="field" maxlength="80"></label>

@@ -7,6 +7,8 @@
     ability: '<path d="M11 2.5L4.5 11H10l-1 6.5L15.5 9H10z"/>', models: '<rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2.5V5m4-2.5V5M8 15v2.5m4-2.5v2.5M2.5 8H5m-2.5 4H5m10-4h2.5M15 12h2.5"/>',
     keys: '<circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17.5v3M14.5 10v2.5"/>', app: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>',
     config: '<path d="M5 2.5h7l3.5 3.5v11.5H5zM8 10.5h5M8 13.5h5"/>',
+    voice: '<rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/>',
+    notify: '<path d="M5 13.5V9a5 5 0 0 1 10 0v4.5l1.5 1.5h-13zM8.5 17h3"/>',
     read_file: '<path d="M5 2.5h7l3.5 3.5v11.5H5zM8 9h5M8 12h5"/>', list_files: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>', write_file: '<path d="M4 16l1-4L13.5 3.5l3 3L8 15z"/>', run_command: '<path d="M4 5.5L8.5 10 4 14.5M10.5 15H16"/>',
     fetch_url: '<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c5 4.5 5 9.5 0 14M10 3c-5 4.5-5 9.5 0 14"/>', web_search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4M6.5 9h5"/>',
     skills: '<path d="M10 2.5l6.5 3.7v7.6L10 17.5l-6.5-3.7V6.2zM3.5 6.2L10 10l6.5-3.8M10 10v7.5"/>', mcp: '<path d="M7 2.5V7m6-4.5V7M4.5 7h11v3a5.5 5.5 0 0 1-11 0zM10 15.5v2"/>', custom: '<path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/>' };
@@ -37,8 +39,29 @@
     models: ['模型', '勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。', async () => { await loadInfo(); $('#sources').replaceChildren(...info().sources.map(sourceRow)); }],
     keys: ['密钥', '存在系统钥匙串里，不会写进配置文件。', async () => { await loadInfo(); drawKeys(); }],
     app: ['功能和快捷键', '你自己动手用的功能，不靠模型。', async () => { const d = await api('GET', '/abilities'); $('#ablist').replaceChildren(...d.app.map(a => { const r = el('div', 'ab'), t = el('div', 'at'); t.append(el('b', '', a.name), el('span', 'note', a.what)); r.append(t, el('span', 'tag', a.where)); return r; })); }],
+    voice: ['语音', '识别在这台电脑上跑，声音不上传、不保存；念出来用系统自带的声音。', drawVoice],
+    notify: ['通知', '你没在看那个对话时，用系统通知提醒；点一下回到那个对话。', drawNotify],
     config: ['配置文件', '', async () => { $('#cfg').value = (await api('GET', '/config')).text; $('#setnote').textContent = info().home + '/config.yaml'; const m = $('#cfgmsg'), bad = info().config_error; m.className = 'msg bad'; m.textContent = bad ? '配置有错，现在用的是默认配置：' + bad : ''; }],
   };
+  let vtimer;
+  async function drawVoice() {
+    clearTimeout(vtimer); const v = await api('GET', '/voice'), s = v.settings, box = $('#vset'), mb = n => Math.round(n / 1048576);
+    const row = (name, note, ...right) => { const r = el('div', 'ab'), t = el('div', 'at'); t.append(el('b', '', name), el('span', 'note' + (note?.bad ? ' bad' : ''), note?.bad || note)); r.append(t, ...right); return r; };
+    const save = guard(async () => { await api('PUT', '/voice', s); }), choose = (key, xs, label) => { const i = el('select', 'field'); i.append(...xs.map(([k, n]) => { const o = el('option', '', n); o.value = k; return o; })); i.value = String(s[key]); if (i.selectedIndex < 0) i.selectedIndex = 0; i.setAttribute('aria-label', label); i.onchange = () => { s[key] = typeof s[key] === 'number' ? Number(i.value) : i.value; save(); }; return i; };
+    const get = el('button', v.ready ? '' : 'pri', v.downloading ? `${Math.floor(v.got / v.total * 100)}%` : '下载'); get.disabled = v.downloading; get.onclick = guard(async () => { await api('POST', '/voice/download'); drawVoice(); });
+    const state = v.ready ? '已下载，可以用。支持中文、英文、粤语、日语、韩语' : v.downloading ? `正在下载 ${mb(v.got)} / ${mb(v.total)} MB，可以先做别的` : v.error ? { bad: v.error } : `第一次用要下载 ${mb(v.total)} MB，占 230 MB 左右`;
+    const voiceRow = (zh, name) => { const xs = window.voice.voices(zh), t = el('button', 'ghost', '试听'); t.onclick = () => window.voice.preview(zh, s); return row(name, xs.length ? '更自然的声音可以在「系统设置 → 辅助功能 → 朗读内容 → 系统声音」里下载' : '没找到这种语言的声音', choose(zh ? 'zh' : 'en', [['', '自动选'], ...xs.map(x => [x.name, x.name])], name), t); };
+    box.replaceChildren(row('识别模型', state, ...(v.ready ? [] : [get])), row('你说的语言', '自动时中英文可以混着说；老是认错成别的语言，就固定一种', choose('language', [['auto', '自动'], ['zh', '中文'], ['en', '英文'], ['yue', '粤语'], ['ja', '日语'], ['ko', '韩语']], '你说的语言')),
+      row('停顿多久算说完', '只影响语音聊天。说话常停下来想，就调长一点', choose('pause', [[0.6, '0.6 秒'], [1, '1 秒'], [1.5, '1.5 秒'], [2.5, '2.5 秒']], '停顿多久算说完')), voiceRow(true, '中文声音'), voiceRow(false, '英文声音'), row('语速', '', choose('rate', [[0.8, '慢'], [1, '正常'], [1.2, '快'], [1.5, '很快']], '语速')));
+    if (v.downloading) vtimer = setTimeout(() => { if (dlg.open && page === 'voice') drawVoice(); }, 1000);
+  }
+  window.speechSynthesis?.addEventListener?.('voiceschanged', () => { if (dlg.open && page === 'voice') drawVoice(); });
+  const NOTES = [['wait', '等你确认', '要执行命令、改文件、打开网页时'], ['done', '做完了', '回答完或出错时，附上开头一段'], ['schedule', '定时任务做完了', '每天的简报这类']];
+  async function drawNotify() {
+    const v = await api('GET', '/notify'); $('#ntmsg').className = 'msg'; $('#ntmsg').textContent = desk ? '' : '只有桌面版会弹通知，浏览器里不会。'; $('#nttest').disabled = !desk?.notifyTest;
+    $('#ntlist').replaceChildren(...NOTES.map(([k, name, what]) => { const r = el('div', 'ab'), t = el('div', 'at'), sw = el('button', 'sw'); t.append(el('b', '', name), el('span', 'note', what)); sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', name); sw.setAttribute('aria-checked', String(v[k])); sw.onclick = guard(async () => { await api('PUT', '/notify', { ...v, [k]: !v[k] }); v[k] = !v[k]; sw.setAttribute('aria-checked', String(v[k])); }); r.append(t, sw); return r; }));
+  }
+  $('#nttest').onclick = async () => { const m = $('#ntmsg'); m.className = 'msg'; m.textContent = '已发出…'; const why = await desk.notifyTest(); m.className = why ? 'msg bad' : 'msg'; m.textContent = why ? `没弹出来：${why}。到「系统设置 → 通知 → PDA」里打开` : '已经弹出。没看到的话，检查「系统设置 → 通知 → PDA」和专注模式'; };
   function show(p) {
     page = p; const [title, note, draw] = PAGES[p]; $('#settitle').textContent = title; $('#setnote').textContent = note;
     for (const b of dlg.querySelectorAll('nav button')) b.toggleAttribute('aria-current', b.dataset.page === p);

@@ -4,6 +4,9 @@ contextBridge.exposeInMainWorld('desktop', {
   pickFolder: call('pick-folder'),
   reveal: call('reveal'),
   trash: call('trash'),
+  notifyTest: call('notify-test'),
+  seen: id => ipcRenderer.send('seen', id),
+  onOpenSession: f => ipcRenderer.on('open-session', (_, id) => f(id)),
   badge: n => ipcRenderer.send('badge', n),
   onStatus: f => ipcRenderer.on('status', (_, text) => f(text)),
   term: {

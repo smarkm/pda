@@ -18,6 +18,17 @@ TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资�
 STATIC = Path(__file__).parent / "static"
 
 
+class Redo(BaseModel):
+    seq: int
+    text: str
+
+
+class Notify(BaseModel):
+    wait: bool
+    done: bool
+    schedule: bool
+
+
 class Ability(BaseModel):
     id: str = Field(max_length=200)
     on: bool
@@ -116,6 +127,19 @@ class Enabled(BaseModel):
 
 class Message(BaseModel):
     text: str
+    voice: bool = False
+
+
+class VoiceMode(BaseModel):
+    mode: Literal["dictate", "chat"]
+
+
+class VoiceSet(BaseModel):
+    language: Literal["auto", "zh", "en", "yue", "ja", "ko"]
+    pause: float = Field(ge=.4, le=4)
+    zh: str = Field("", max_length=120)
+    en: str = Field("", max_length=120)
+    rate: float = Field(ge=.5, le=2)
 
 
 class Decision(BaseModel):
@@ -145,6 +169,7 @@ def create_app(token: str) -> FastAPI:
     @asynccontextmanager
     async def life(app):
         app.state.e = Engine()
+        app.state.e.notify = getattr(app.state, "notify", None)
         jobs = [asyncio.create_task(app.state.e.scheduler()), asyncio.create_task(app.state.e.panel_loop())]
         yield
         for j in jobs:
@@ -454,9 +479,63 @@ def create_app(token: str) -> FastAPI:
         if not b.text.strip():
             raise HTTPException(400, "内容是空的")
         try:
-            e().send(sid, b.text)
+            e().send(sid, b.text, b.voice)
         except RuntimeError as x:
             raise HTTPException(409, str(x))
+        return {"ok": True}
+
+    @app.post("/api/sessions/{sid}/redo")
+    async def redo(sid: str, b: Redo):
+        need(sid)
+        if not b.text.strip():
+            raise HTTPException(400, "内容是空的")
+        try:
+            await e().redo(sid, b.seq, b.text)
+        except RuntimeError as x:
+            raise HTTPException(409, str(x))
+        return {"ok": True}
+
+    # ---- 语音 ----
+    @app.get("/api/voice")
+    async def voice_status():
+        return e().voice.status()
+
+    @app.put("/api/voice")
+    async def voice_settings(b: VoiceSet):
+        e().store.put("voice", b.model_dump())
+        return e().voice.status()
+
+    @app.post("/api/voice/download")
+    async def voice_download():
+        e().voice.download()
+        return e().voice.status()
+
+    @app.post("/api/voice/start")
+    async def voice_start(b: VoiceMode):
+        try:
+            return {"id": await asyncio.to_thread(e().voice.start, b.mode)}
+        except (RuntimeError, ImportError) as x:
+            raise HTTPException(409, str(x))
+
+    @app.post("/api/voice/{id}/{what}")
+    async def voice_audio(id: str, what: Literal["audio", "end"], req: Request):
+        data = bytearray()
+        async for part in req.stream():
+            data += part
+            if len(data) > 4_000_000:                     # 两分钟的声音，正常不会攒这么多
+                raise HTTPException(413, "一次送来的声音太长")
+        try:
+            return await asyncio.to_thread(e().voice.feed, id, bytes(data), what == "end")
+        except KeyError:
+            raise HTTPException(404, "语音已经断开，请重新打开")
+
+    @app.get("/api/notify")
+    def notify():
+        return e().notify_on()
+
+    @app.put("/api/notify")
+    def set_notify(b: Notify):
+        e().store.put("notify", b.model_dump())
         return {"ok": True}
 
     @app.post("/api/sessions/{sid}/stop")

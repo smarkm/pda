@@ -317,6 +317,69 @@ def test_abilities(tmp_path):
     finally: import shutil; shutil.rmtree(sk); py.unlink()
 
 
+def test_redo(tmp_path):
+    sent = lambda: json.dumps(fake_llm.requests[-1]["messages"], ensure_ascii=False)
+    async def again(e, sid, seq, text):
+        await e.redo(sid, seq, text); await e.runs[sid].task
+    async def go(e, sid):
+        users = lambda: [x for x in e.store.events(sid) if x["type"] == "user"]
+        for t in ("甲", "乙", "丙"): await turn(e, sid, f"答{t}")
+        a, b, c = users(); assert a["inv"] and a["inv"] != b["inv"] and e.store.session(sid)["title"].startswith("做事")
+        await again(e, sid, c["seq"], '换个问法 [["新丙"]]'); s = sent()                       # 重试最后一条
+        assert "答甲" in s and "答乙" in s and "答丙" not in s and "换个问法" in s and [x["text"][:4] for x in users()] == ["做事 [", "做事 [", "换个问法"]
+        for x in users(): e.store.set_event(x["seq"], inv="")                                  # 以前的对话没记编号
+        await again(e, sid, users()[1]["seq"], '改乙 [["新乙"]]'); s = sent()                  # 改中间一条，后面的都不算
+        assert "答甲" in s and not any(x in s for x in ("答乙", "新丙", "换个问法")) and len(users()) == 2
+        await turn(e, sid, "接着"); s = sent(); assert "新乙" in s and "改乙" in s and "答乙" not in s and "换个问法" not in s
+        await turn(e, sid, call("write_file", path="r.txt", content="1"), "写好", choices=[("once",)]); n = e.store.events(sid)
+        await again(e, sid, users()[0]["seq"], '全新开始 [["好"]]'); s = sent()                # 从头来：文件和改动记录还在，标题跟着换
+        assert "答甲" not in s and "接着" not in s and e.store.session(sid)["title"].startswith("全新开始") and (tmp_path / "r.txt").exists()
+        ch = [x for x in e.store.events(sid) if x["type"] == "change"]; assert len(ch) == 1; e.revert(ch[0]["id"]); assert not (tmp_path / "r.txt").exists()
+        e.send(sid, '停 [[{"name": "write_file", "args": {"path": "z.txt", "content": "1"}}]]')
+        with pytest.raises(RuntimeError, match="还没做完"): await e.redo(sid, users()[0]["seq"], "x")
+        await asyncio.sleep(.5); e.stop(sid); await asyncio.gather(e.runs[sid].task, return_exceptions=True)
+        await again(e, sid, users()[-1]["seq"], '停完再来 [["行"]]'); s = sent(); assert "全新开始" in s and '停 [[' not in s
+        with pytest.raises(RuntimeError, match="找不到"): await e.redo(sid, 99999, "x")
+    run(go, tmp_path)
+
+
+def test_notify(tmp_path):
+    async def go(e, sid):
+        got = []; e.notify = got.append
+        await turn(e, sid, call("write_file", path="n.txt", content="1"), "写好了\n第二行", choices=[("once",)])
+        assert [(x["kind"], x["body"]) for x in got] == [("wait", "写文件 n.txt"), ("done", "写好了 第二行")] and got[0]["title"].startswith("等你确认：做事") and got[0]["id"] == sid
+        got.clear(); e.store.put("notify", {"wait": False, "done": False, "schedule": True}); await turn(e, sid, "好"); assert not got
+        ws = e.store.new_session(tmp_path, "general", "local", title="简报", task="t1"); await turn(e, ws["id"], "今天三条"); assert [(x["title"], x["body"]) for x in got] == [("简报", "今天三条")]
+        e.store.put("notify", {})
+    run(go, tmp_path)
+
+
+def test_voice(tmp_path, monkeypatch):
+    import hashlib, io, tarfile, httpx
+    from pda import voice
+    async def go(e, sid):
+        v = e.voice; assert not v.status()["ready"] and v.settings()["language"] == "auto"
+        with pytest.raises(RuntimeError, match="识别模型"): v.start("chat")
+        with pytest.raises(KeyError): v.feed("x", b"12")
+        def pack(names):
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w:bz2") as t:
+                for n in names: i = tarfile.TarInfo(n); i.size = 3; t.addfile(i, io.BytesIO(b"abc"))
+            return b.getvalue()
+        good = pack([voice.NAME + "/model.int8.onnx", voice.NAME + "/tokens.txt", "../../evil.txt", voice.NAME + "/x/../../tokens.txt", voice.NAME + "/README.md"])
+        files = {voice.VAD: b"vad", voice.PACK: good}; real = httpx.AsyncClient
+        monkeypatch.setattr(voice.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(lambda q: httpx.Response(200, content=files[q.url.path.rsplit("/", 1)[-1]]))))
+        monkeypatch.setattr(voice, "VAD_SUM", hashlib.sha256(b"vad").hexdigest())
+        v.download(); await v.job; assert "被改过" in v.status()["error"] and not v.ready() and not list(voice.DIR.glob("*.part"))      # 核对不上就不用
+        monkeypatch.setattr(voice, "PACK_SUM", hashlib.sha256(good).hexdigest())
+        v.download(); await v.job; assert v.ready() and not v.status()["error"] and sorted(p.name for p in voice.DIR.iterdir()) == sorted(voice.FILES)
+        monkeypatch.setattr(voice.httpx, "AsyncClient", real)
+        e.send(sid, "你好", True); await e.runs[sid].task; assert "念出来" in json.dumps(fake_llm.requests[-1], ensure_ascii=False)
+        await turn(e, sid, "好"); assert "念出来" not in json.dumps(fake_llm.requests[-1]["messages"][0], ensure_ascii=False)
+    try: run(go, tmp_path)
+    finally: import shutil; shutil.rmtree(voice.DIR, ignore_errors=True)
+
+
 def test_unreachable(tmp_path):
     root = URL.removesuffix("/v1")
     async def go(e, sid):
