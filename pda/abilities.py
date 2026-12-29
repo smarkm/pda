@@ -50,7 +50,7 @@ def listing(c: config.Config, off=()) -> dict:
     for group, name, names, what in BASIC:
         broken = ""
         if name == "执行命令":
-            boxed = c.shell.sandbox and sys.platform == "darwin"
+            boxed, broken = c.shell.sandbox, tools.sandbox_problem() if c.shell.sandbox else ""
             what = ("只能改当前文件夹、你加的可写文件夹和临时目录" if boxed else "没有写入限制") + ("，不能联网" if boxed and not c.shell.network else "") + f"。最长 {c.shell.timeout} 秒"
         if name == "搜索网络":
             p = c.search.provider

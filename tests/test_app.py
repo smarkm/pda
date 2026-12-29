@@ -774,3 +774,45 @@ def test_switch_language():
         for bad in ("../x", "fr", ""): assert c.put("/api/lang", json={"id": bad}).status_code == 400
         assert c.put("/api/lang", json={"id": "en"}).status_code == 200 and '<html lang="en">' in c.get("/").text and '"保存": "Save"' in c.get("/lang.js").text
         c.put("/api/lang", json={"id": "zh-CN"})
+
+
+def test_release_config(monkeypatch):
+    """安装包里的默认配置：能加载，不带我自己的局域网地址和 Films。"""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "pack"))
+    import stage
+    c = config.parse(stage.generic((Path(config.__file__).parent / "default_config.yaml").read_text("utf-8")))
+    assert [a.id for a in c.assistants] == ["general", "code", "writer"] and not c.mcp and c.models[0].api_base == "http://127.0.0.1:11434"
+    monkeypatch.setenv("PDA_PACKED", "1"); assert c.workspace_path() == Path.home() / "PDA"
+
+
+@pytest.mark.skipif(sys.platform != "linux" or bool(tools.sandbox_problem()), reason="需要 Linux 和 bubblewrap")
+def test_linux_sandbox(tmp_path, monkeypatch):
+    """真的在沙箱里跑：只能写给的文件夹，读不到密钥和对话库，看不到外面的程序，断网有效。"""
+    home = Path(tempfile.mkdtemp(dir=Path.home())); monkeypatch.setattr(Path, "home", lambda: home); config.init_home()      # 不能放 /tmp，那里本来就能写
+    try:
+        ws, ro, other = home / "ws", home / "ro", home / "other"
+        for d in (ws, ro, other, home / ".ssh", ws / "locked"): d.mkdir()
+        (home / ".ssh/id_x").write_text("TOPSECRET"); (config.HOME / "app.db-wal").write_text("CHATLOG"); (ro / "a").write_text("可读")
+        roots = tools.Roots(ws, [{"path": str(ro), "readonly": True}, {"path": str(ws / "locked"), "readonly": True}])
+        def sh(cmd, timeout=20, **k): return asyncio.run(tools.shell_tools(roots, config.Shell(timeout=timeout, **k))[0](cmd))
+        assert sh("echo hi > a.txt && cat a.txt; pwd")["output"] == f"hi\n{ws}\n" and (ws / "a.txt").exists()
+        for bad in (f"echo x > {other}/x", f"echo x > {ro}/x", "echo x > locked/x", "echo x > ~/x", f"rm {ro}/a"): assert sh(bad.replace("~", str(home)))["exit_code"], bad
+        assert "可读" in sh(f"cat {ro}/a")["output"] and sh("echo t > /tmp/pda-sb-test && rm /tmp/pda-sb-test")["exit_code"] == 0
+        seen = sh(f"cat {home}/.ssh/id_x; ls -A {home}/.ssh; cat {config.HOME}/app.db-wal")["output"]; assert "TOPSECRET" not in seen and "id_x" not in seen.split("No such file")[-1] and "CHATLOG" not in seen
+        assert sh(f"ls /proc | grep -x {os.getpid()}")["exit_code"] and sh(f"ls /proc/*/root{other}")["exit_code"] == 0 and sh(f"for r in /proc/*/root; do echo x > $r{other}/y; done 2>/dev/null; ls {other}")["output"] == ""
+        assert "error" in sh("sleep 30", timeout=1) and sh("(sleep 40 &) ; echo 完")["output"] == "完\n"
+        assert sh("cat /proc/net/dev | wc -l", network=False)["output"].strip() == "3"
+        assert sh(f"echo x > {other}/x", sandbox=False)["exit_code"] == 0
+        monkeypatch.setattr(tools.shutil, "which", lambda n: None); tools._ready.clear()
+        assert "apt install bubblewrap" in sh("echo 不该执行 > no.txt")["error"] and not (ws / "no.txt").exists()
+    finally:
+        tools._ready.clear(); import shutil; shutil.rmtree(home, ignore_errors=True)
+
+
+def test_nvidia(tmp_path, monkeypatch):
+    from pda import panels
+    f = tmp_path / "nvidia-smi"; f.write_text("#!/bin/sh\necho '37, 8192, 24576'\n"); f.chmod(0o755); monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    if sys.platform == "darwin": return
+    import inspect; fn = next(v for k, v in vars(panels).items() if inspect.isfunction(v) and '"gpu"' in inspect.getsource(v) and "nvidia" in inspect.getsource(v))
+    r = fn(["gpu"])[0]
+    assert {"label": "GPU", "value": 37, "unit": "% · 8.0 / 24 GB", "bar": 37.0} in r

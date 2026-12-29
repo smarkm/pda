@@ -6,7 +6,7 @@
 import fcntl, json, os, pty, select, signal, struct, sys, termios, time
 
 cwd, cols, rows = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-shell = os.environ.get("SHELL") or "/bin/zsh"
+shell = next((s for s in (os.environ.get("SHELL"), "/bin/zsh", "/bin/bash", "/bin/sh") if s and os.path.exists(s)), "/bin/sh")
 os.set_inheritable(3, False)
 
 

@@ -1,13 +1,13 @@
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const desk = window.desktop;                       // Electron 提供；浏览器里没有
-if (desk) { document.body.classList.add('app'); desk.onStatus(t => toast(t)); }
+if (desk) { if (/Mac/.test(navigator.platform)) document.body.classList.add('app'); desk.onStatus(t => toast(t)); }
 let info, cur = null, es = null, seq = 0, live = null, state = 'idle', draftWs = null, draftSetup = { folders: [], tools: null }, draftProject = null;
 let toolEls = {}, askEls = {}, chgEls = {}, chgCount = 0;
 
 // 引擎给的说明文字在这里译一次。只动固定的几项，用户写的内容（对话、待办、技能说明）不碰
 function local(d) {
-  if (document.documentElement.lang.startsWith('zh')) return d;
+  if (document.documentElement.lang.startsWith('zh') && /Mac/.test(navigator.platform)) return d;      // 其他系统上还要换快捷键的写法
   const tr = (o, ...ks) => { for (const k of ks) if (typeof o?.[k] === 'string') o[k] = $tr(o[k]); }, exact = (o, k) => { if (typeof o?.[k] === 'string') o[k] = $t(o[k]); };
   const panel = p => { const x = p.data; tr(p, 'error'); if (!x || p.type === 'todo' || p.type === 'schedule') return; tr(x, 'warning');
     for (const m of x.metrics || []) { exact(m, 'label'); exact(m, 'unit'); exact(m, 'since'); if (p.type === 'system') tr(m, 'label', 'unit', 'value'); if (p.type === 'market') tr(m, 'unit'); }

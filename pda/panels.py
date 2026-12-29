@@ -1,7 +1,7 @@
 """看板面板的取数。每种面板都返回同样的结构，由界面统一显示：
 {"metrics": [{"label","value","unit","change","bar"}], "items": [{"title","url","note"}], "markdown": "..."}
 """
-import asyncio, email.utils, html, importlib.util, inspect, json, re, subprocess, sys, time
+import asyncio, email.utils, html, importlib.util, inspect, json, re, shutil, subprocess, sys, time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -282,6 +282,14 @@ def machine(show) -> tuple[list, list]:
                 g = re.search(r'"Device Utilization %"=(\d+)', r)
                 if g:
                     out.append({"label": "GPU", "value": int(g[1]), "unit": "%", "bar": int(g[1])})
+            except (OSError, subprocess.SubprocessError):
+                pass
+        elif k == "gpu" and shutil.which("nvidia-smi"):
+            try:
+                r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=4).stdout
+                cards = [[float(x) for x in l.split(",")] for l in r.splitlines() if re.fullmatch(r"\s*\d+\s*(,\s*\d+\s*){2}", l)]
+                for i, (use, got, total) in enumerate(cards):
+                    out.append({"label": "GPU" if len(cards) == 1 else f"GPU {i}", "value": int(use), "unit": f"% · {got / 1024:.1f} / {total / 1024:.0f} GB", "bar": use})
             except (OSError, subprocess.SubprocessError):
                 pass
         elif k == "mem":

@@ -2,7 +2,7 @@
 
 以后要接 Codex CLI / OpenCode，写成同样的函数放进 ~/.pda/tools/ 即可。
 """
-import asyncio, difflib, fnmatch, hashlib, html, importlib.util, inspect, os, re, signal, sys, tempfile
+import asyncio, difflib, fnmatch, hashlib, html, importlib.util, inspect, os, re, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -239,11 +239,64 @@ def file_tools(roots: Roots, on_change, limit=40000):
     return [list_files, read_file, search_files, write_file, edit_file]
 
 
+def secret_places() -> list[Path]:
+    """沙箱里的命令一律读不到的地方。数据库的 -wal、-shm 里也有内容。"""
+    home, pda = Path.home().resolve(), HOME.resolve()
+    return [home / ".ssh", home / ".aws", home / ".gnupg", *(pda / (db + tail) for db in ("app.db", "adk.db") for tail in ("", "-wal", "-shm", "-journal")), pda / "google-analytics.json"]
+
+
+def bwrap(roots: Roots, network: bool) -> list[str]:
+    """Linux 上的沙箱，规则和 macOS 的一致：整个系统只读，只有你给的文件夹和临时位置能写。"""
+    home, out = Path.home().resolve(), ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--ro-bind", "/", "/"]
+    for p in ("/tmp", "/var/tmp", home / ".cache", home / ".npm"):
+        if (p := Path(p).resolve()).is_dir():
+            out += ["--bind", str(p), str(p)]
+    for r, w in sorted(roots.items, key=lambda x: len(x[0].parts)):      # 由浅到深，里层的设置盖过外层
+        if r.exists():
+            out += ["--bind" if w else "--ro-bind", str(r), str(r)]
+    out += ["--dev", "/dev", "--proc", "/proc"]                           # 单独的进程空间，看不到、也动不了外面的程序
+    # 能借道外面的程序绕出沙箱的入口：桌面会话总线、Docker
+    run = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}").resolve()
+    for p in dict.fromkeys(x.resolve() for x in (*secret_places(), home / ".local/share/keyrings", home / ".local/share/kwalletd", run, Path("/run/docker.sock"), Path("/run/podman/podman.sock"), Path("/run/containerd/containerd.sock"))):
+        try:
+            if p.is_dir():
+                out += ["--tmpfs", str(p)]
+            elif p.exists():
+                out += ["--ro-bind", "/dev/null", str(p)]
+        except PermissionError:                                             # 本来就看不到
+            pass
+    return out + ([] if network else ["--unshare-net"]) + ["--"]
+
+
+_ready = {}
+
+
+def sandbox_problem() -> str:
+    """沙箱现在能不能用；能用返回空。结果记一会儿，装好以后不用重启。"""
+    if sys.platform == "darwin":
+        return ""
+    if sys.platform != "linux":
+        return "这个系统上还没有命令沙箱。确定要在没有沙箱的情况下执行命令，就把配置里 shell 的 sandbox 改成 false"
+    if time.time() - _ready.get("at", 0) > (600 if not _ready.get("why") else 5):
+        why = ""
+        if not shutil.which("bwrap"):
+            why = "命令沙箱还没装，所以没有执行。在终端里运行 sudo apt install bubblewrap（Fedora 用 dnf，Arch 用 pacman -S），装好直接再试"
+        else:
+            try:
+                r = subprocess.run(["bwrap", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], capture_output=True, text=True, timeout=10)
+                if r.returncode:
+                    why = f"命令沙箱启动不了，所以没有执行。多半是系统限制了普通用户使用它，解决办法见 README 的「Linux」。{r.stderr.strip()[:200]}"
+            except (OSError, subprocess.SubprocessError) as e:
+                why = f"命令沙箱启动不了，所以没有执行。多半是系统限制了普通用户使用它，解决办法见 README 的「Linux」。{e}"
+        _ready.update(at=time.time(), why=why)
+    return _ready["why"]
+
+
 def sandbox_profile(roots: Roots, network: bool) -> str:
     home = Path.home().resolve()
     q = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
     writable = ["/private/tmp", "/private/var/folders", home / ".cache", home / ".npm", home / "Library/Caches"]
-    hidden = [home / ".ssh", home / ".aws", home / ".gnupg", home / "Library/Keychains", HOME.resolve() / "app.db", HOME.resolve() / "adk.db", HOME.resolve() / "google-analytics.json"]
+    hidden = [*secret_places(), home / "Library/Keychains"]
     return "\n".join([
         "(version 1)", "(allow default)", "(deny file-write*)",
         "(allow file-write* " + " ".join(f"(subpath {q(p)})" for p in writable) + ' (regex #"^/dev/"))',
@@ -263,9 +316,13 @@ def shell_tools(roots: Roots, cfg):
         argv = ["/bin/bash", "-c", command]
         if sys.platform == "darwin":
             argv[0] = "/bin/zsh"
-            if cfg.sandbox:
-                argv = ["/usr/bin/sandbox-exec", "-p", sandbox_profile(roots, cfg.network), *argv]
+        if cfg.sandbox:
+            if problem := await asyncio.to_thread(sandbox_problem):
+                return {"error": problem}
+            argv = [*(["/usr/bin/sandbox-exec", "-p", sandbox_profile(roots, cfg.network)] if sys.platform == "darwin" else bwrap(roots, cfg.network)), *argv]
         env = {k: v for k, v in os.environ.items() if not re.search(r"(_KEY|_TOKEN|_SECRET|PASSWORD)$", k, re.I)}
+        if cfg.sandbox and sys.platform == "linux":
+            env.pop("DBUS_SESSION_BUS_ADDRESS", None)
         env["DATA_PYTHON"] = sys.executable      # 装好了 pandas、openpyxl 等，给临时脚本用
         # 输出写到临时文件：命令留下后台进程时也不会卡住
         with tempfile.TemporaryFile() as out:

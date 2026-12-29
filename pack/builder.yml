@@ -1,0 +1,39 @@
+# electron-builder 的设置。${env.…} 由 pack/stage.py 备好
+appId: com.smark.pda
+productName: PDA
+asar: false                       # 引擎要直接读里面的 Python 代码
+npmRebuild: false
+directories: { output: ../../dist, buildResources: ../../pack }
+files: ["desktop/**", "package.json"]
+extraResources:                   # 放这里才不会漏掉预编译的 __pycache__
+  - { from: ../code, to: app, filter: ["**/*"] }
+  - { from: ../python, to: python, filter: ["**/*"] }
+artifactName: PDA-${version}-${arch}.${ext}
+electronLanguages: [en, zh_CN]
+publish: null
+mac:
+  target: [{ target: dmg, arch: [arm64] }]
+  icon: ../../desktop/icon.icns
+  category: public.app-category.productivity
+  minimumSystemVersion: "13.0"
+  sign: ../../pack/sign.js
+  hardenedRuntime: true
+  entitlements: ../../pack/entitlements.plist
+  entitlementsInherit: ../../pack/entitlements.plist
+  # 只签真正的程序文件，其余几千个数据文件由应用整体的签名管
+  signIgnore: ['/Contents/Resources/(app|python)/(?!bin/python)(?!.*\.(so|dylib)$)']
+  extendInfo:
+    NSLocalNetworkUsageDescription: 用来连接局域网里的模型服务，例如 Ollama。
+    NSMicrophoneUsageDescription: 用来语音输入和语音聊天。识别在本机进行，声音不上传。
+dmg: { title: "PDA ${version}", contents: [{ x: 140, y: 170 }, { x: 400, y: 170, type: link, path: /Applications }] }
+linux:
+  target: [deb, AppImage]
+  icon: ../../assets/logo/pda-icon-1024.png
+  category: Utility
+  maintainer: PDA <noreply@example.com>
+  syncDesktopName: true
+  executableName: pda
+deb:
+  packageName: pda-assistant
+  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, bubblewrap]
+  recommends: [speech-dispatcher, espeak-ng, gnome-keyring]

@@ -1,5 +1,5 @@
 """本机 HTTP 接口。只监听 127.0.0.1，且每次启动换一个随机口令。"""
-import asyncio, json, re, secrets, shutil, time
+import asyncio, json, re, secrets, shutil, sys, time
 from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -667,7 +667,7 @@ def create_app(token: str) -> FastAPI:
         try:
             names = sorted((x.name for x in d.iterdir() if not x.name.startswith(".") and x.is_dir() and x.suffix != ".app"), key=str.lower)
         except PermissionError:
-            raise HTTPException(403, "macOS 没有允许 PDA 看这个文件夹。到「系统设置 → 隐私与安全性 → 文件与文件夹」里打开")
+            raise HTTPException(403, "没有权限看这个文件夹" if sys.platform != "darwin" else "macOS 没有允许 PDA 看这个文件夹。到「系统设置 → 隐私与安全性 → 文件与文件夹」里打开")
         used = [r["workspace"] for r in e().store.rows("projects")] + [r["workspace"] for r in e().store.q("SELECT workspace, max(updated) u FROM sessions GROUP BY workspace ORDER BY u DESC LIMIT 12")]
         return {"path": str(d), "parent": str(d.parent) if d.parent != d else None, "dirs": names[:2000], "home": str(Path.home()), "recent": [p for p in dict.fromkeys(used) if Path(p).is_dir()][:6]}
 
@@ -798,7 +798,7 @@ def create_app(token: str) -> FastAPI:
         try:
             config.set_key(b.name, b.value.strip())
         except Exception as x:
-            raise HTTPException(500, f"写入钥匙串失败：{x}")
+            raise HTTPException(500, f"写入钥匙串失败：{x}" if sys.platform == "darwin" else f"存不进系统的密钥环：{x}。需要 GNOME 密钥环或 KWallet，也可以改用环境变量 {b.name.upper().replace('-', '_')}_API_KEY")
         return {"ok": True}
 
     @app.post("/api/models/{mid}/detect")

@@ -1,0 +1,1 @@
+{ "name": "pda-pack", "private": true, "description": "只在打包时用", "devDependencies": { "electron-builder": "26.18.0" } }

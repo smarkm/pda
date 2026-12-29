@@ -66,6 +66,8 @@ def words():
     st, out = ROOT / "pda/static", []
     for f in [*sorted(st.glob("*.js")), *sorted((ROOT / "desktop").glob("*.js"))]:
         if f.name != "i18n.js" and len(t := f.read_text(encoding="utf-8")) < 90000 or f.name == "app.js": out += script(f.read_text(encoding="utf-8"))
+    other = re.search(r"const OTHER = \{(.*?)\n  \};", (st / "i18n.js").read_text(encoding="utf-8"), re.S)[1]
+    out += re.findall(r"': '([^']*)'", other)                       # 不是 macOS 时换的说法
     out += page((st / "index.html").read_text(encoding="utf-8"))
     for f in [*sorted((ROOT / "pda").glob("*.py")), *sorted((ROOT / "pda/panel_scripts").glob("*.py"))]:
         out += engine(f.read_text(encoding="utf-8"))

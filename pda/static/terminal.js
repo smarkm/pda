@@ -39,6 +39,12 @@
   const toggleKey = e => e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Backquote', mac = /Mac/.test(navigator.platform);
   // ⌘D 左右分屏，⇧⌘D 上下分屏，⌥⌘ 方向键换到旁边那个
   const paneKey = e => { if (mac ? !e.metaKey || e.ctrlKey : !(e.ctrlKey && e.altKey)) return null; if (e.code === 'KeyD' && (!mac || !e.altKey)) return e.shiftKey ? 'bottom' : 'right'; return e.altKey && /^Arrow/.test(e.key) ? e.key : null; };
+  // 不是 Mac 时，终端里 Ctrl+C 要留给程序，复制粘贴按惯例用 Ctrl+Shift+C / V
+  const clip = (e, x) => {
+    if (mac || !e.ctrlKey || !e.shiftKey || e.altKey || !['KeyC', 'KeyV'].includes(e.code)) return false;
+    e.preventDefault(); if (e.type === 'keydown') (e.code === 'KeyC' ? navigator.clipboard.writeText(x.getSelection()) : navigator.clipboard.readText().then(t => x.paste(t))).catch(() => { });
+    return true;
+  };
   function step(key) {
     const me = cur.el.getBoundingClientRect(), mx = me.left + me.width / 2, my = me.top + me.height / 2; let best = null, near = 1e9;
     for (const l of leaves()) { if (l === cur) continue; const r = l.el.getBoundingClientRect(), dx = r.left + r.width / 2 - mx, dy = r.top + r.height / 2 - my, ok = { ArrowLeft: r.right <= me.left + 9, ArrowRight: r.left >= me.right - 9, ArrowUp: r.bottom <= me.top + 9, ArrowDown: r.top >= me.bottom - 9 }[key], d = Math.hypot(dx, dy); if (ok && d < near) { near = d; best = l; } }
@@ -46,7 +52,7 @@
   }
   function add({ id, cwd, history }) {
     const x = new Terminal({ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13, scrollback: 8000, cursorBlink: true, macOptionIsMeta: true, theme: theme() });
-    const fit = new FitAddon.FitAddon(); x.loadAddon(fit); x.attachCustomKeyEventHandler(e => !toggleKey(e) && !paneKey(e));
+    const fit = new FitAddon.FitAddon(); x.loadAddon(fit); x.attachCustomKeyEventHandler(e => !toggleKey(e) && !paneKey(e) && !clip(e, x));
     const view = document.createElement('div'); view.className = 'tview'; views.append(view);
     const t = { id, x, fit, view, cwd, live: !history?.length }; all.set(id, t);
     x.open(view);

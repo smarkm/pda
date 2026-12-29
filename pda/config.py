@@ -128,7 +128,7 @@ class Config(Strict):
         return self
 
     def workspace_path(self) -> Path:
-        p = Path(self.workspace).expanduser() if self.workspace else REPO / "workspace"
+        p = Path(self.workspace).expanduser() if self.workspace else (Path.home() / "PDA" if os.environ.get("PDA_PACKED") else REPO / "workspace")      # 安装包里不能放文件
         p.mkdir(parents=True, exist_ok=True)
         return p
 

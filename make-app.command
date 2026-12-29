@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")"
 REPO="$PWD"
-zsh start.command --setup
+bash start.sh --setup
 DEST="$HOME/Applications"; [ -d /Applications/PDA.app ] && DEST=/Applications      # 用户挪过位置就更新原来那个，不多生成一份
 OUT="$DEST/PDA.app"; TMP="$(mktemp -d)/PDA.app"
 if pgrep -f "PDA.app/Contents/MacOS/" >/dev/null; then echo "PDA 还开着。请先按 ⌘Q 退出，再运行一次。"; exit 1; fi

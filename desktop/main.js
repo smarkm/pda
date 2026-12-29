@@ -1,18 +1,21 @@
-const { app, BrowserWindow, Notification, dialog, ipcMain, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, session, shell, systemPreferences } = require('electron');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), path = require('path'), readline = require('readline'), vm = require('vm');
 
+// 两种跑法：平时直接跑仓库里的代码；独立安装包（make-dmg.command 打的）自带 Python 和代码，都在 Resources 里，不能改也不用盯着
+const own = path.join(process.resourcesPath || '', 'python/bin/python3'), packed = path.join(__dirname, '../..') === process.resourcesPath && fs.existsSync(own);
 const root = path.join(__dirname, '..');
-const python = process.env.PDA_PYTHON || path.join(root, '.venv/bin/python');
+const python = process.env.PDA_PYTHON || (packed ? own : path.join(root, '.venv/bin/python'));
+const FLAGS = packed ? ['-E', '-s', '-B'] : [];      // 自带的 Python 不受用户环境影响，也不往应用里写文件
 const RESTART = 75;                     // 引擎按要求退出、等着被重新拉起时的退出码
 let engine = null, win = null, origin = null, port = 0, env = process.env;
 const fromUI = e => { try { return !!origin && new URL(e.senderFrame.url).origin === origin; } catch { return false; } };
 // 界面语言：设置页写在 ~/.pda/lang，每次用时再读，换了语言不用重开
 const home = process.env.PDA_HOME || path.join(app.getPath('home'), '.pda'), makeText = require('../pda/static/i18n.js');
-let words = { id: 'zh-CN', $t: makeText({}).$t };
+const MAC = process.platform === 'darwin'; let words = { id: 'zh-CN', $t: makeText({}, MAC).$t };
 globalThis.$t = (...a) => {
   let id = 'zh-CN'; try { id = fs.readFileSync(path.join(home, 'lang'), 'utf8').trim(); } catch {}
-  if (id !== words.id) { let d = {}; try { if (/^[A-Za-z-]{2,10}$/.test(id)) d = JSON.parse(fs.readFileSync(path.join(root, 'pda/static/lang', id + '.json'), 'utf8')); } catch {} words = { id, $t: makeText(d).$t }; }
+  if (id !== words.id) { let d = {}; try { if (/^[A-Za-z-]{2,10}$/.test(id)) d = JSON.parse(fs.readFileSync(path.join(root, 'pda/static/lang', id + '.json'), 'utf8')); } catch {} words = { id, $t: makeText(d, MAC).$t }; }
   return words.$t(...a);
 };
 const terms = require('./terminal.js')({ ipcMain, python, allowed: fromUI, env: () => env, send: (...a) => { if (win && !win.isDestroyed()) win.webContents.send(...a); } });
@@ -51,13 +54,15 @@ function reopen() {
 }
 
 app.setName('PDA');
+// Linux：朗读要显式打开系统语音引擎；默认菜单里的 Ctrl+W、Ctrl+R 会和终端抢键，去掉
+if (process.platform === 'linux') { app.commandLine.appendSwitch('enable-speech-dispatcher'); Menu.setApplicationMenu(null); }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', show);
   app.whenReady().then(async () => {
     note('INFO', $t`启动，Electron ${process.versions.electron}，${process.execPath}`);
     env = { ...process.env, PATH: await loginPath() };
-    if (!fs.existsSync(python)) return failed($t('还没安装依赖。请在终端里进入仓库运行一次：zsh start.command'));
+    if (!fs.existsSync(python)) return failed($t('还没安装依赖。请在终端里进入仓库运行一次：bash start.sh'));
     // 网页权限：只有自己的界面能用麦克风（不含摄像头）和剪贴板，其余一律不给
     const ours = u => { try { return !!origin && new URL(u).origin === origin; } catch { return false; } }, plain = p => ['clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(p);
     session.defaultSession.setPermissionCheckHandler((_, p, from, d) => ours(from) && (plain(p) || (p === 'media' && d.mediaType === 'audio')));
@@ -68,6 +73,7 @@ else {
       ok(process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone').catch(() => false));
     });
     try { app.dock?.setIcon(path.join(root, 'assets/logo/pda-icon-1024.png')); } catch (e) { console.error(e); }      // 换 logo 后，运行时就能看到新图标，不必重新生成 PDA.app
+    if (packed) return start();
     watch();
     enqueue(async () => { if (await installDeps()) start(); });
   });
@@ -78,9 +84,8 @@ const run = (cmd, args, timeout) => new Promise(ok => execFile(cmd, args, { cwd:
 
 // 从 Dock 启动时 PATH 只有系统目录，要从登录 shell 里取，否则找不到 npx、uv、ollama 等命令
 async function loginPath() {
-  if (process.platform !== 'darwin') return process.env.PATH;
-  const { out } = await run(process.env.SHELL || '/bin/zsh', ['-ilc', 'printf "\\n__PDA__%s\\n" "$PATH"'], 8000);
-  return /__PDA__(.+)/.exec(out || '')?.[1] || `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}`;
+  const { out } = await run(process.env.SHELL || (MAC ? '/bin/zsh' : '/bin/bash'), ['-ilc', 'printf "\\n__PDA__%s\\n" "$PATH"'], 8000);
+  return /__PDA__(.+)/.exec(out || '')?.[1] || (MAC ? `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}` : process.env.PATH);
 }
 
 async function installDeps() {
@@ -96,7 +101,7 @@ async function installDeps() {
 // ---- 引擎 ----
 function start() {
   log = '';
-  const e = engine = spawn(python, ['-m', 'pda', '--child', '--port', String(port)], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const e = engine = spawn(python, [...FLAGS, '-m', 'pda', '--child', '--port', String(port)], { cwd: root, env: packed ? { ...env, PDA_PACKED: '1' } : env, stdio: ['pipe', 'pipe', 'pipe'] });
   e.stdin.on('error', () => {});
   e.stderr.on('data', d => { process.stderr.write(d); log = (log + d).slice(-2500); });
   e.on('error', x => { log = x.message; ended(null); });
@@ -117,7 +122,7 @@ function start() {
 
 function window_() {
   if (win) return win;
-  win = new BrowserWindow({ width: 1240, height: 820, minWidth: 640, minHeight: 480, titleBarStyle: 'hiddenInset',
+  win = new BrowserWindow({ width: 1240, height: 820, minWidth: 640, minHeight: 480, ...(MAC ? { titleBarStyle: 'hiddenInset' } : { autoHideMenuBar: true, icon: path.join(root, 'assets/logo/pda-icon-1024.png') }),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
   // 应用窗口只显示自己的界面；外部链接一律交给系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -139,7 +144,7 @@ function open(url) {
 function failed(msg) {
   const w = window_(), now = w.webContents.getURL(), safe = String(msg).replace(/[&<>]/g, c => `&#${c.charCodeAt(0)};`);
   if (now.startsWith('http')) lastHash = new URL(now).hash;
-  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent($t`<meta charset="utf-8"><meta name="color-scheme" content="light dark"><body style="font:15px/1.6 -apple-system,sans-serif;max-width:760px;margin:12vh auto;padding:0 24px"><h2>PDA 没能启动</h2><p>改好代码保存后会自动重试。改的是 ~/.pda/config.yaml 的话，请退出后重新打开。</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px">${safe}</pre>`));
+  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<meta charset="utf-8"><meta name="color-scheme" content="light dark"><body style="font:15px/1.6 -apple-system,sans-serif;max-width:760px;margin:12vh auto;padding:0 24px"><h2>${$t('PDA 没能启动')}</h2><p>${packed ? $t('请按 ⌘Q 退出后重新打开。如果刚改过 ~/.pda/config.yaml，先检查一下。') : $t('改好代码保存后会自动重试。改的是 ~/.pda/config.yaml 的话，请退出后重新打开。')}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px">${safe}</pre>`));
 }
 let warned = false;
 const tell = text => win?.webContents.send('status', text);

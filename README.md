@@ -8,10 +8,10 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 
 ## 启动
 
-需要 Python 3.11–3.13；桌面窗口还需要 Node.js。在终端里进入仓库文件夹，运行：
+支持 macOS 和 Linux。需要 Python 3.11–3.13；桌面窗口还需要 Node.js。在终端里进入仓库文件夹，运行：
 
-    zsh start.command          # 桌面窗口
-    zsh start.command --web    # 只用浏览器
+    bash start.sh          # 桌面窗口
+    bash start.sh --web    # 只用浏览器
 
 第一次会自动装依赖。
 
@@ -132,6 +132,54 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 正在回复或等你确认时不会重启，做完再说。新代码加载不了时继续用旧版，并提示错误。重启后「本对话都允许」要重新点。
 
 之后到「设置 → 密钥」里填密钥，再到「设置 → 模型」里看能不能连上。
+
+## Linux
+
+- **命令沙箱**用 bubblewrap，规则和 macOS 一致。没装或启动不了时，助手不执行命令，其他功能正常。安装：`sudo apt install bubblewrap`（Fedora 用 `dnf`，Arch 用 `pacman -S`）
+- **Ubuntu 23.10 以后**默认限制普通用户使用沙箱，装了还提示启动不了的话：
+
+      sudo apt install apparmor-profiles
+      sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap
+      sudo apparmor_parser -r /etc/apparmor.d/bwrap
+
+- 从源码运行时，Ubuntu 可能还要给 Electron 自己的沙箱授权，`start.sh` 会给出要运行的两行命令；用 `.deb` 安装不需要
+- `bash make-app.sh` 把 PDA 放进应用菜单
+- 密钥存在系统的密钥环（GNOME 密钥环或 KWallet）；没有的话用环境变量，例如 `DEEPSEEK_API_KEY`
+- 朗读需要 `speech-dispatcher` 和 `espeak-ng`；算力面板里的 GPU 支持 NVIDIA
+- 和 macOS 不同：关掉窗口就退出，定时任务也停；快捷键用 Ctrl，终端里复制粘贴是 Ctrl+Shift+C / V
+- 安装包：`bash make-linux.sh` 生成 `.deb` 和 `.AppImage`（自带 Python）。Ubuntu、Debian 用 `.deb`；AppImage 在 Ubuntu 23.10 以后可能被系统限制打不开
+
+## 打独立安装包（macOS）
+
+平时用不到。想给别的 Mac 用时运行：
+
+```zsh
+zsh make-dmg.command
+```
+
+生成 `dist/PDA-<版本>-arm64.dmg`，自带 Python 和所有依赖，对方不用装别的东西。只支持 Apple 芯片、macOS 13 以上。版本号在 `desktop/package.json`。
+
+- 只生成文件，不动你平时用的 PDA.app。两者共用 `~/.pda` 和同一个「只开一份」的限制，试用安装包前先退出平时的 PDA
+- 安装包里的代码是固定的，不会跟着仓库更新；改了代码要重新打
+- 默认配置会换成通用的：去掉 `studio.local`、Films 和出片助手（`pack/stage.py`）。对方的工作文件夹默认是 `~/PDA`
+- 不会打进去的：你的 `~/.pda`（对话、配置、技能、脚本）和钥匙串里的密钥
+
+没有证书时打的包，在别的 Mac 上会被系统拦下，要到「系统设置 → 隐私与安全性」点「仍要打开」。真要分发时：
+
+1. 加入 Apple Developer Program（每年 99 美元），创建「Developer ID Application」证书并装进钥匙串
+2. 存一次公证用的登录信息：`xcrun notarytool store-credentials pda --apple-id 邮箱 --team-id 团队ID`，按提示输入 App 专用密码
+3. `PDA_SIGN="名字 (团队ID)" APPLE_KEYCHAIN_PROFILE=pda zsh make-dmg.command`
+
+分发前还要做的：把 `pack/builder.yml` 里的 `appId` 换成你自己的域名写法（发出去后不要再改）；核对所带依赖的开源许可。目前没有自动更新。
+
+## 官网
+
+在 `docs/`，一个静态页面，中英文按浏览器语言自动选。开源后：
+
+1. 把 `docs/index.html` 里的 `REPO` 改成仓库地址，GitHub 链接和安装命令会跟着变
+2. 仓库「Settings → Pages」选 `main` 分支的 `/docs` 文件夹
+
+截图在 `docs/img`（示例数据）。改了中文标题要重新生成标题字体，见 `docs/fonts.py`。字体 ZCOOL QingKe HuangYou、Fredoka、Figtree 均为 OFL 许可。
 
 ## 怎么定制
 
