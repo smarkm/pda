@@ -7,6 +7,14 @@ const python = process.env.PDA_PYTHON || path.join(root, '.venv/bin/python');
 const RESTART = 75;                     // 引擎按要求退出、等着被重新拉起时的退出码
 let engine = null, win = null, origin = null, port = 0, env = process.env;
 const fromUI = e => { try { return !!origin && new URL(e.senderFrame.url).origin === origin; } catch { return false; } };
+// 界面语言：设置页写在 ~/.pda/lang，每次用时再读，换了语言不用重开
+const home = process.env.PDA_HOME || path.join(app.getPath('home'), '.pda'), makeText = require('../pda/static/i18n.js');
+let words = { id: 'zh-CN', $t: makeText({}).$t };
+globalThis.$t = (...a) => {
+  let id = 'zh-CN'; try { id = fs.readFileSync(path.join(home, 'lang'), 'utf8').trim(); } catch {}
+  if (id !== words.id) { let d = {}; try { if (/^[A-Za-z-]{2,10}$/.test(id)) d = JSON.parse(fs.readFileSync(path.join(root, 'pda/static/lang', id + '.json'), 'utf8')); } catch {} words = { id, $t: makeText(d).$t }; }
+  return words.$t(...a);
+};
 const terms = require('./terminal.js')({ ipcMain, python, allowed: fromUI, env: () => env, send: (...a) => { if (win && !win.isDestroyed()) win.webContents.send(...a); } });
 const hash = () => { try { return new URL(win.webContents.getURL()).hash.slice(1); } catch { return ''; } };
 const notices = require('./notify.js')({
@@ -17,7 +25,7 @@ const notices = require('./notify.js')({
 let quitting = false, relaunch = false, log = '';
 
 // ---- 日志：~/.pda/logs/desktop.log，设置里可以看 ----
-const logFile = path.join(process.env.PDA_HOME || path.join(app.getPath('home'), '.pda'), 'logs/desktop.log');
+const logFile = path.join(home, 'logs/desktop.log');
 function note(level, text) {
   try {
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
@@ -28,7 +36,7 @@ function note(level, text) {
 }
 process.on('uncaughtException', e => { note('ERROR', e.stack || e); console.error(e); });
 process.on('unhandledRejection', e => { note('ERROR', e?.stack || e); console.error(e); });
-let beat = Date.now(); setInterval(() => { const gap = Date.now() - beat - 1000; beat = Date.now(); if (gap > 3000 && gap < 600000) note('WARNING', `外壳卡住了 ${Math.round(gap / 1000)} 秒（电脑睡眠也会这样）`); }, 1000).unref?.();
+let beat = Date.now(); setInterval(() => { const gap = Date.now() - beat - 1000; beat = Date.now(); if (gap > 3000 && gap < 600000) note('WARNING', $t`外壳卡住了 ${Math.round(gap / 1000)} 秒（电脑睡眠也会这样）`); }, 1000).unref?.();
 
 // 重开整个应用。macOS 按应用放行局域网和麦克风，app.relaunch() 拉起来的进程可能不被认成同一个应用，
 // 结果连不上局域网里的模型。所以等自己退干净后，用 open 走系统正常的打开流程，和点 Dock 一样
@@ -36,7 +44,7 @@ const WAIT_OPEN = 'n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 100 ]; do sle
 function reopen() {
   // PDA.app 开着的时候可能被挪到别的文件夹，找现在的位置
   const here = path.resolve(process.execPath, '../../..'), bundle = [here, '/Applications/PDA.app', path.join(app.getPath('home'), 'Applications/PDA.app')].find(p => fs.existsSync(p)) || here;
-  note('INFO', '重开应用：' + bundle);
+  note('INFO', $t('重开应用：') + bundle);
   if (process.platform === 'darwin' && path.basename(here) === 'PDA.app') spawn('/bin/sh', ['-c', WAIT_OPEN, 'pda', String(process.pid), bundle, '/usr/bin/open'], { detached: true, stdio: 'ignore', cwd: '/' }).unref();
   else app.relaunch();      // 从 start.command 启动的
   app.exit();
@@ -47,9 +55,9 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', show);
   app.whenReady().then(async () => {
-    note('INFO', `启动，Electron ${process.versions.electron}，${process.execPath}`);
+    note('INFO', $t`启动，Electron ${process.versions.electron}，${process.execPath}`);
     env = { ...process.env, PATH: await loginPath() };
-    if (!fs.existsSync(python)) return failed('还没安装依赖。请在终端里进入仓库运行一次：zsh start.command');
+    if (!fs.existsSync(python)) return failed($t('还没安装依赖。请在终端里进入仓库运行一次：zsh start.command'));
     // 网页权限：只有自己的界面能用麦克风（不含摄像头）和剪贴板，其余一律不给
     const ours = u => { try { return !!origin && new URL(u).origin === origin; } catch { return false; } }, plain = p => ['clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(p);
     session.defaultSession.setPermissionCheckHandler((_, p, from, d) => ours(from) && (plain(p) || (p === 'media' && d.mediaType === 'audio')));
@@ -78,9 +86,9 @@ async function loginPath() {
 async function installDeps() {
   const want = path.join(root, 'requirements.txt'), done = path.join(root, '.venv/installed.txt');
   if (process.env.PDA_PYTHON || (fs.existsSync(done) && fs.readFileSync(want).equals(fs.readFileSync(done)))) return true;
-  tell('正在安装 Python 依赖…');
+  tell($t('正在安装 Python 依赖…'));
   const r = await run(python, ['-m', 'pip', 'install', '-q', '-r', 'requirements.txt'], 900000);
-  if (r.err) { trouble('依赖没装上', r.text); return false; }
+  if (r.err) { trouble($t('依赖没装上'), r.text); return false; }
   fs.copyFileSync(want, done);
   return true;
 }
@@ -101,8 +109,8 @@ function start() {
     if (engine !== e) return;
     engine = null;
     if (quitting) return;
-    note(code === RESTART ? 'INFO' : 'ERROR', code === RESTART ? '引擎按要求重启' : `引擎意外退出（${code}）\n${log}`);
-    if (code !== RESTART) return failed(log || `引擎意外退出（${code}）`);
+    note(code === RESTART ? 'INFO' : 'ERROR', code === RESTART ? $t('引擎按要求重启') : $t`引擎意外退出（${code}）\n${log}`);
+    if (code !== RESTART) return failed(log || $t`引擎意外退出（${code}）`);
     if (relaunch) { quitting = true; reopen(); } else start();
   }
 }
@@ -114,8 +122,8 @@ function window_() {
   // 应用窗口只显示自己的界面；外部链接一律交给系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, u) => { if (new URL(u).origin !== origin) e.preventDefault(); });
-  win.webContents.on('console-message', e => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) note('ERROR', `界面：${e.message}（${path.basename(String(e.sourceId || '').split('?')[0])}:${e.lineNumber}）`); });
-  win.webContents.on('render-process-gone', (_, d) => note('ERROR', '界面进程退出：' + d.reason)); win.on('unresponsive', () => note('WARNING', '界面没有响应')); win.on('responsive', () => note('INFO', '界面恢复响应'));
+  win.webContents.on('console-message', e => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) note('ERROR', $t`界面：${e.message}（${path.basename(String(e.sourceId || '').split('?')[0])}:${e.lineNumber}）`); });
+  win.webContents.on('render-process-gone', (_, d) => note('ERROR', $t('界面进程退出：') + d.reason)); win.on('unresponsive', () => note('WARNING', $t('界面没有响应'))); win.on('responsive', () => note('INFO', $t('界面恢复响应')));
   win.on('focus', () => notices.close(hash()));      // 已经看到了，收起通知
   // 关窗口只是隐藏，定时任务继续跑；⌘Q 才真正退出
   win.on('close', e => { if (process.platform === 'darwin' && !quitting) { e.preventDefault(); win.hide(); } });
@@ -131,7 +139,7 @@ function open(url) {
 function failed(msg) {
   const w = window_(), now = w.webContents.getURL(), safe = String(msg).replace(/[&<>]/g, c => `&#${c.charCodeAt(0)};`);
   if (now.startsWith('http')) lastHash = new URL(now).hash;
-  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<meta charset="utf-8"><meta name="color-scheme" content="light dark"><body style="font:15px/1.6 -apple-system,sans-serif;max-width:760px;margin:12vh auto;padding:0 24px"><h2>PDA 没能启动</h2><p>改好代码保存后会自动重试。改的是 ~/.pda/config.yaml 的话，请退出后重新打开。</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px">${safe}</pre>`));
+  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent($t`<meta charset="utf-8"><meta name="color-scheme" content="light dark"><body style="font:15px/1.6 -apple-system,sans-serif;max-width:760px;margin:12vh auto;padding:0 24px"><h2>PDA 没能启动</h2><p>改好代码保存后会自动重试。改的是 ~/.pda/config.yaml 的话，请退出后重新打开。</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px">${safe}</pre>`));
 }
 let warned = false;
 const tell = text => win?.webContents.send('status', text);
@@ -140,7 +148,7 @@ function trouble(title, detail) {
   note('WARNING', `${title}\n${detail}`);
   if (warned) return;                   // 已经有一个提示开着，不重复弹
   warned = true;
-  dialog.showMessageBox(win, { type: 'warning', message: title, detail: `先继续用旧版，改好保存后会再试。\n\n${detail}` }).finally(() => { warned = false; });
+  dialog.showMessageBox(win, { type: 'warning', message: title, detail: $t`先继续用旧版，改好保存后会再试。\n\n${detail}` }).finally(() => { warned = false; });
 }
 
 // ---- 代码改动 → 自动重启 ----
@@ -165,7 +173,7 @@ async function changed() {
   const next = snapshot(), files = [...new Set([...snap.keys(), ...next.keys()])].filter(f => snap.get(f) !== next.get(f));
   snap = next;
   if (!files.length) return;
-  note('INFO', '代码有改动：' + files.slice(0, 8).join('、') + (files.length > 8 ? ` 等 ${files.length} 个` : ''));
+  note('INFO', $t('代码有改动：') + files.slice(0, 8).join($t('、')) + (files.length > 8 ? $t` 等 ${files.length} 个` : ''));
   const has = re => files.some(f => re.test(f));
   const shellChanged = has(/^desktop\//), pyChanged = has(/\.(py|yaml)$|^requirements/);
   if (!shellChanged && !pyChanged && engine) { win?.webContents.reloadIgnoringCache(); return; }
@@ -173,26 +181,26 @@ async function changed() {
   // 先确认新代码能加载，再动正在用的旧版
   if (shellChanged) {
     try { for (const f of ['main.js', 'preload.js', 'terminal.js', 'notify.js']) new vm.Script(`(function(){${fs.readFileSync(path.join(__dirname, f), 'utf8')}\n})`, { filename: f }); }
-    catch (e) { return trouble('新代码有错，没有重启', e.stack.split('\n').slice(0, 5).join('\n')); }
+    catch (e) { return trouble($t('新代码有错，没有重启'), e.stack.split('\n').slice(0, 5).join('\n')); }
     relaunch = true;
   }
   if (has(/^requirements/) && !await installDeps()) return;
   if (shellChanged && terms.count()) {      // 重开应用会关掉终端，先问
-    const { response } = await dialog.showMessageBox(win, { type: 'question', message: '外壳代码有更新，要重开 PDA 吗？', detail: `重开会关掉 ${terms.count()} 个终端。选「稍后」的话，下次打开时生效。`, buttons: ['重开', '稍后'], defaultId: 1, cancelId: 1 });
+    const { response } = await dialog.showMessageBox(win, { type: 'question', message: $t('外壳代码有更新，要重开 PDA 吗？'), detail: $t`重开会关掉 ${terms.count()} 个终端。选「稍后」的话，下次打开时生效。`, buttons: [$t('重开'), $t('稍后')], defaultId: 1, cancelId: 1 });
     if (response !== 0) { relaunch = false; if (!pyChanged) return; }
   }
   const r = await run(python, ['-c', 'import pda.server'], 90000);
-  if (r.err) return trouble('新代码有错，没有重启', r.text);
-  if (engine) { tell('代码有更新，空闲时自动重启'); engine.stdin.write('restart\n'); }
+  if (r.err) return trouble($t('新代码有错，没有重启'), r.text);
+  if (engine) { tell($t('代码有更新，空闲时自动重启')); engine.stdin.write('restart\n'); }
   else if (relaunch) { quitting = true; reopen(); }
   else start();
 }
 
 ipcMain.handle('pick-folder', async (e, current) => {
   if (!fromUI(e)) return null;
-  if (process.platform === 'darwin' && !fs.existsSync(process.execPath)) { note('WARNING', 'PDA.app 在运行时被挪走了：' + process.execPath); throw new Error('PDA.app 刚被挪动或重新生成过，请按 ⌘Q 退出再打开'); }
+  if (process.platform === 'darwin' && !fs.existsSync(process.execPath)) { note('WARNING', $t('PDA.app 在运行时被挪走了：') + process.execPath); throw new Error($t('PDA.app 刚被挪动或重新生成过，请按 ⌘Q 退出再打开')); }
   const t = Date.now(), r = await dialog.showOpenDialog(win, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
-  note('INFO', `系统的选文件夹窗口：${r.canceled ? '取消' : '选好了'}，${Math.round((Date.now() - t) / 1000)} 秒`);
+  note('INFO', $t`系统的选文件夹窗口：${r.canceled ? $t('取消') : $t('选好了')}，${Math.round((Date.now() - t) / 1000)} 秒`);
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('reveal', (e, p) => { if (fromUI(e) && path.isAbsolute(String(p)) && fs.existsSync(p)) shell.showItemInFolder(p); });
@@ -203,7 +211,7 @@ ipcMain.handle('trash', async (e, paths) => {
   for (const p of paths.map(String)) {
     const clean = path.normalize(p).replace(/\/$/, '');
     try {
-      if (!path.isAbsolute(clean) || app.getPath('home').startsWith(clean)) throw new Error('不能删除这个位置');
+      if (!path.isAbsolute(clean) || app.getPath('home').startsWith(clean)) throw new Error($t('不能删除这个位置'));
       await shell.trashItem(clean);
     } catch (x) { failed.push({ path: p, error: x.message }); }
   }
@@ -216,6 +224,6 @@ app.on('activate', show);
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', e => {
   const n = quitting ? 0 : terms.busy();
-  if (n && dialog.showMessageBoxSync(win, { type: 'question', message: `还有 ${n} 个终端在跑程序，要退出吗？`, buttons: ['退出', '取消'], defaultId: 1, cancelId: 1 }) !== 0) return e.preventDefault();
+  if (n && dialog.showMessageBoxSync(win, { type: 'question', message: $t`还有 ${n} 个终端在跑程序，要退出吗？`, buttons: [$t('退出'), $t('取消')], defaultId: 1, cancelId: 1 }) !== 0) return e.preventDefault();
   quitting = true; engine?.stdin.end(); terms.closeAll();
 });

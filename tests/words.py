@@ -1,0 +1,83 @@
+"""找出界面上所有要翻译的中文，和词典对照。直接运行会列出还没译的：python tests/words.py"""
+import ast, json, re, sys
+from html.parser import HTMLParser
+from pathlib import Path
+
+ROOT = Path(__file__).parents[1]
+HAN = re.compile(r"[\u4e00-\u9fff]")
+MARK = re.compile(r"[\u3001-\u303f\u4e00-\u9fff\uff01-\uff5e\u3000]")
+# 引擎里不显示在界面上的：给模型的提示词和工具结果、写进文件的内容、命令行说明
+HIDDEN = ("你是 PDA", "\n\n技能都放在", "用户还添加了这些", "\n\n这个对话属于", "\n\n现在没有联网", "\n\n用户正在用语音", "# PDA 的临时文件", "{0}\n\n…（中间省略", "用 {0} 搜索网页，", "只回复 OK", "UPDATE sessions",
+          "UPDATE schedules", "--- 第 ", "#错误", "。先把这个原因", "用浏览器打开", "由桌面外壳启动", "对话 %s", "工具 %s", "面板「%s」", "\n[退出码", "，原因：", "（只读）", "启动时指定的模型", "，定时任务")
+
+
+def script(s):
+    """$t('…') 和 $t`…${x}…` 里的原文；模板里再套的也算。"""
+    out, i = [], 0
+    def template(i):                                    # i 指向反引号后一位，返回 (原文, 结束位置)
+        key, n = "", 0
+        while s[i] != "`":
+            if s[i] == "\\": key += {"n": "\n"}.get(s[i + 1], s[i + 1]); i += 2
+            elif s.startswith("${", i):
+                key += "{%d}" % n; n += 1; i += 2; deep = 1
+                while True:
+                    if s[i] in "'\"":
+                        q = s[i]; i += 1
+                        while s[i] != q: i += 2 if s[i] == "\\" else 1
+                    elif s[i] == "`": i = template(i + 1)[1] - 1
+                    elif s[i] == "{": deep += 1
+                    elif s[i] == "}":
+                        deep -= 1
+                        if not deep: break
+                    i += 1
+                i += 1
+            else: key += s[i]; i += 1
+        return key, i + 1
+    for m in re.finditer(r"\$t(`|\('((?:[^'\\]|\\.)*)'\))", s):
+        out.append(template(m.end())[0] if m[1] == "`" else re.sub(r"\\(.)", lambda x: {"n": "\n"}.get(x[1], x[1]), m[2]))
+    return out
+
+
+def page(s):
+    out = []
+    class P(HTMLParser):
+        def handle_data(self, d): out.append(d.strip())
+        def handle_starttag(self, tag, attrs): out.extend(v.strip() for k, v in attrs if k in ("title", "placeholder", "aria-label") and v)
+    P().feed(s)
+    return [x for x in out if MARK.search(x)]
+
+
+def engine(s):
+    tree, skip, out = ast.parse(s), set(), []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)) and n.body and isinstance(n.body[0], ast.Expr): skip.add(id(n.body[0].value))
+        if isinstance(n, ast.JoinedStr): skip |= {id(v) for v in n.values}
+    for n in ast.walk(tree):
+        if id(n) in skip: continue
+        if isinstance(n, ast.Constant) and isinstance(n.value, str): k = n.value
+        elif isinstance(n, ast.JoinedStr):
+            i = iter(range(99)); k = "".join(v.value if isinstance(v, ast.Constant) else "{%d}" % next(i) for v in n.values)
+        else: continue
+        if HAN.search(k) and not k.startswith(HIDDEN) and "%s" not in k: out.append(k)
+    return out
+
+
+def words():
+    st, out = ROOT / "pda/static", []
+    for f in [*sorted(st.glob("*.js")), *sorted((ROOT / "desktop").glob("*.js"))]:
+        if f.name != "i18n.js" and len(t := f.read_text(encoding="utf-8")) < 90000 or f.name == "app.js": out += script(f.read_text(encoding="utf-8"))
+    out += page((st / "index.html").read_text(encoding="utf-8"))
+    for f in [*sorted((ROOT / "pda").glob("*.py")), *sorted((ROOT / "pda/panel_scripts").glob("*.py"))]:
+        out += engine(f.read_text(encoding="utf-8"))
+    out += re.findall(r"^\s+name: (.*[\u4e00-\u9fff].*)$", (ROOT / "pda/default_config.yaml").read_text(encoding="utf-8"), re.M)
+    return list(dict.fromkeys(out))
+
+
+def missing(lang):
+    d = json.loads((ROOT / f"pda/static/lang/{lang}.json").read_text(encoding="utf-8"))
+    return [w for w in words() if w not in d]
+
+
+if __name__ == "__main__":
+    for f in sorted((ROOT / "pda/static/lang").glob("*.json")):
+        miss = missing(f.stem); print(f.stem, "还差", len(miss)); [print(" ", json.dumps(w, ensure_ascii=False)) for w in miss]

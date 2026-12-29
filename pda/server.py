@@ -7,11 +7,11 @@ from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import abilities, config, discover, files, logs, panels, tools
+from . import abilities, config, discover, files, lang, logs, panels, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -37,6 +37,16 @@ class HubPick(BaseModel):
     repo: str
     path: str
     force: bool = False
+
+
+class DialogSize(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9]{1,20}$")
+    w: Optional[int] = Field(None, ge=100, le=10000)
+    h: Optional[int] = Field(None, ge=100, le=10000)
+
+
+class Lang(BaseModel):
+    id: str = Field(max_length=10)
 
 
 class Hide(BaseModel):
@@ -275,9 +285,17 @@ def create_app(token: str) -> FastAPI:
         return {"config_error": e().cfg_error, "models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
                 "assistants": [{"id": a.id, "name": a.name, "model": a.model, "tools": a.tools} for a in c.assistants],
                 "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": last_workspace(),
-                "home": str(config.HOME), "user_home": str(Path.home()), "keys": {k: bool(config.get_key(k)) for k in all_keys()},
+                "home": str(config.HOME), "user_home": str(Path.home()), "dialogs": e().store.get("dialogs", {}), "keys": {k: bool(config.get_key(k)) for k in all_keys()},
                 "mcp": list(c.mcp),
                 "tools": [{"id": k, "name": v} for k, v in TOOL_NAMES.items()] + [{"id": "mcp:" + n, "name": n} for n in c.mcp]}
+
+    @app.put("/api/dialogs")
+    def dialog_size(b: DialogSize):
+        """记住弹窗大小；宽高都不给就是恢复原样。"""
+        rest = {k: v for k, v in e().store.get("dialogs", {}).items() if k != b.id}
+        size = {k: v for k, v in (("w", b.w), ("h", b.h)) if v}
+        e().store.put("dialogs", {**rest, b.id: size} if size else rest)
+        return {"ok": True}
 
     @app.get("/api/abilities")
     def ability_list():
@@ -843,6 +861,26 @@ def create_app(token: str) -> FastAPI:
             return {"tools": [t.name for t in await ts.get_tools_with_prefix()]}
         except Exception as x:
             raise HTTPException(400, friendly(x))
+
+    @app.get("/api/lang")
+    def lang_get():
+        return {"lang": lang.current(), "options": lang.options()}
+
+    @app.put("/api/lang")
+    def lang_set(b: Lang):
+        try:
+            lang.choose(b.id)
+        except ValueError as x:
+            raise HTTPException(400, str(x))
+        return {"ok": True}
+
+    @app.get("/lang.js")
+    def lang_script():
+        return Response(lang.script(), media_type="text/javascript; charset=utf-8")
+
+    @app.get("/")
+    def home():
+        return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8").replace('lang="zh-CN"', f'lang="{lang.current()}"', 1))
 
     app.mount("/", StaticFiles(directory=STATIC, html=True))
     return app

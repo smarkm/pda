@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
@@ -42,12 +42,13 @@
   </section>
 </main>
 <dialog id="dlg" aria-label="设置">
-  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button><button data-page="logs">日志</button></nav>
+  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="lang">语言 Language</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button><button data-page="logs">日志</button></nav>
   <div id="setmain"><header><div><h2 id="settitle"></h2><p class="note" id="setnote"></p></div><button class="ghost" id="dclose" aria-label="关闭">✕</button></header>
     <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div><div id="abhub" hidden></div></section>
     <section data-page="models" hidden><div id="sources"></div></section>
     <section data-page="keys" hidden><div id="keys"></div></section>
     <section data-page="app" hidden><div id="ablist"></div></section>
+    <section data-page="lang" hidden><div id="langset"></div></section>
     <section data-page="voice" hidden><div id="vset"></div></section>
     <section data-page="notify" hidden><div id="ntlist"></div><div class="line"><button id="nttest">试一下</button><span id="ntmsg" class="msg"></span></div></section>
     <section data-page="logs" hidden><div class="abbar"><div id="lgtabs" role="tablist" aria-label="日志来源"></div><label class="lgbad"><input type="checkbox" id="lgbad"> 只看问题</label><input id="lgq" class="filter" type="search" placeholder="搜索" aria-label="搜索日志"></div><pre id="lgout" tabindex="0"></pre><div class="row"><span id="lgn" class="note"></span><span class="sp"></span><button id="lgcopy">复制</button><button id="lgdir">在访达中显示</button></div></section>
@@ -64,7 +65,7 @@
   <div class="lab">主文件夹<div id="pws" class="path2"></div></div>
   <div class="lab">其他文件夹<div id="pfold"></div><button id="paddf">添加文件夹…</button></div>
   <label>项目说明<textarea id="pins" class="field" rows="4" placeholder="项目背景、约定、常用命令。这个项目里的每个对话都会带上。"></textarea></label>
-  <div class="two"><label>助手<select id="pas" class="field"></select></label><label>模型<select id="pmo" class="field"></select></label></div>
+  <div class="two"><label>用哪个助手<select id="pas" class="field"></select></label><label>用哪个模型<select id="pmo" class="field"></select></label></div>
   <p class="note">文件夹、助手和模型对新对话生效；项目说明对所有对话立即生效。</p>
   <div class="row end"><span id="pmsg" class="msg"></span><span class="sp"></span><button id="pno">取消</button><button id="pyes" class="pri">保存</button></div>
 </dialog>
@@ -85,8 +86,8 @@
     <label>要做的事<textarea id="sprompt" class="field" rows="5" placeholder="像平时发消息一样写清楚，每次运行都会开一个新对话。"></textarea></label>
     <div class="lab">什么时候<div class="row wrap"><select id="skind" class="field"><option value="daily">每天</option><option value="work">工作日</option><option value="week">每周几</option><option value="hours">每隔几小时</option><option value="once">只一次</option></select>
       <input type="time" id="stime" class="field" aria-label="时间"><span id="sh">每 <input type="number" id="severy" class="field" min="1" max="168" aria-label="间隔小时"> 小时</span><input type="datetime-local" id="sonce" class="field" aria-label="日期和时间"></div><div id="sdays"></div></div>
-    <label>项目<select id="sproj" class="field"></select></label>
-    <div class="two"><label>助手<select id="sas" class="field"></select></label><label>模型<select id="smo" class="field"></select></label></div>
+    <label>属于哪个项目<select id="sproj" class="field"></select></label>
+    <div class="two"><label>用哪个助手<select id="sas" class="field"></select></label><label>用哪个模型<select id="smo" class="field"></select></label></div>
     <div class="lab">不用问我就可以做<div id="sallow"><label><input type="checkbox" value="write">改文件</label><label><input type="checkbox" value="host:*">打开网页</label><label><input type="checkbox" value="cmd:*">执行命令</label></div>
       <p class="note">没勾的会停下来等你确认。勾了「打开网页」后，网页里的恶意内容可能误导助手，所以别和「执行命令」一起勾，除非你信任这些来源。</p></div>
     <div class="row end"><span id="smsg" class="msg"></span><span class="sp"></span><button id="sno">取消</button><button id="syes" class="pri">保存</button></div></div>

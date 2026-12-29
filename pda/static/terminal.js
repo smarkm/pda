@@ -59,7 +59,7 @@
     view.addEventListener('focusin', () => { const l = home(id); if (l && l !== cur) { cur = l; mark(); remember(); } });
     return t;
   }
-  const shut = async id => { if (await T.busy(id) && !confirm('里面还有程序在跑，要关掉吗？')) return; T.close(id); };
+  const shut = async id => { if (await T.busy(id) && !confirm($t('里面还有程序在跑，要关掉吗？'))) return; T.close(id); };
 
   // ---- 画出来 ----
   const mk = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
@@ -69,11 +69,11 @@
   function group(l, label) {
     const g = l.el = mk('div', 'tgroup'), bar = mk('div', 'tbar'), tabs = mk('div', 'ttabs'), body = l.body = mk('div', 'tbody'); l.tabs = tabs;
     for (const id of l.t) {
-      const t = all.get(id), tab = mk('div', 'ttab' + (id === l.a ? ' on' : '')), b = mk('button', '', label[id]); b.title = `${t.cwd}\n拖到边上可以分屏`; b.onclick = () => select(id);
-      tab.dataset.id = id; tab.append(b, ico('✕', '关闭终端', () => shut(id))); tabs.append(tab); grab(tab, id, label[id]); t.view.hidden = id !== l.a; body.append(t.view);
+      const t = all.get(id), tab = mk('div', 'ttab' + (id === l.a ? ' on' : '')), b = mk('button', '', label[id]); b.title = $t`${t.cwd}\n拖到边上可以分屏`; b.onclick = () => select(id);
+      tab.dataset.id = id; tab.append(b, ico('✕', $t('关闭终端'), () => shut(id))); tabs.append(tab); grab(tab, id, label[id]); t.view.hidden = id !== l.a; body.append(t.view);
     }
-    const sp = side => { const b = ico('', side === 'right' ? `左右分屏（${mac ? '⌘D' : 'Ctrl+Alt+D'}）` : `上下分屏（${mac ? '⇧⌘D' : 'Ctrl+Alt+Shift+D'}）`, () => create(side, l)); b.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${SPLIT[side]}</svg>`; return b; };
-    const plus = ico('＋', '在当前文件夹打开新终端', () => create(null, l)); plus.classList.add('tnew'); bar.append(tabs, plus, mk('span', 'sp'), sp('right'), sp('bottom')); g.append(bar, body);
+    const sp = side => { const b = ico('', side === 'right' ? $t`左右分屏（${mac ? '⌘D' : 'Ctrl+Alt+D'}）` : $t`上下分屏（${mac ? '⇧⌘D' : 'Ctrl+Alt+Shift+D'}）`, () => create(side, l)); b.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${SPLIT[side]}</svg>`; return b; };
+    const plus = ico($t('＋'), $t('在当前文件夹打开新终端'), () => create(null, l)); plus.classList.add('tnew'); bar.append(tabs, plus, mk('span', 'sp'), sp('right'), sp('bottom')); g.append(bar, body);
     g.addEventListener('pointerdown', () => { if (cur !== l) { cur = l; mark(); remember(); } }, true); return g;
   }
   function build(n, label) {
@@ -81,7 +81,7 @@
     n.k.forEach((k, i) => { if (i) w.append(sash(n, i, w)); const el = build(k, label); el.style.flex = `${n.s[i]} 1 0px`; w.append(el); }); return w;
   }
   function sash(n, i, w) {
-    const h = mk('div', 'tsash'), row = n.d === 'row'; h.title = '拖动调整大小，双击平分';
+    const h = mk('div', 'tsash'), row = n.d === 'row'; h.title = $t('拖动调整大小，双击平分');
     h.onpointerdown = e => {
       e.preventDefault(); h.setPointerCapture(e.pointerId); const kids = [...w.children].filter(x => !x.classList.contains('tsash')), a = kids[i - 1], b = kids[i], len = x => row ? x.offsetWidth : x.offsetHeight, from = row ? e.clientX : e.clientY, A = len(a), B = len(b), sum = n.s[i - 1] + n.s[i], min = Math.min(row ? 120 : 64, (A + B) / 3);
       h.onpointermove = m => { const p = Math.min(Math.max(A + (row ? m.clientX : m.clientY) - from, min), A + B - min); n.s[i - 1] = sum * p / (A + B); n.s[i] = sum - n.s[i - 1]; a.style.flexGrow = n.s[i - 1]; b.style.flexGrow = n.s[i]; };

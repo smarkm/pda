@@ -7,7 +7,7 @@
   async function openMic(mode, on) {
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
-    catch (e) { throw new Error(e.name === 'NotFoundError' ? '没找到麦克风' : '不能用麦克风。到「系统设置 → 隐私与安全性 → 麦克风」里打开 PDA，再重新打开 PDA'); }
+    catch (e) { throw new Error(e.name === 'NotFoundError' ? $t('没找到麦克风') : $t('不能用麦克风。到「系统设置 → 隐私与安全性 → 麦克风」里打开 PDA，再重新打开 PDA')); }
     let ctx, id;
     try {
       ctx = new AudioContext({ sampleRate: 16000 }); await ctx.audioWorklet.addModule('mic.js'); await ctx.resume();
@@ -18,7 +18,7 @@
     // 一段一段按顺序送；上一段没回来就攒着一起送
     const pump = () => busy ||= (async () => { try { while (wait.length && !m.dead) { const b = new Blob(wait); wait = []; const d = await post('audio', b); if (!m.dead) on.result(d); } } catch (e) { if (!m.dead) { m.close(); on.fail(e); } } finally { busy = null; } })();
     node.port.onmessage = ({ data }) => { if (m.dead || m.muted) return; wait.push(data.pcm); on.level?.(data.level); pump(); };
-    stream.getTracks()[0].onended = () => { if (!m.dead) { m.close(); on.fail(new Error('麦克风断开了')); } };
+    stream.getTracks()[0].onended = () => { if (!m.dead) { m.close(); on.fail(new Error($t('麦克风断开了'))); } };
     const release = () => { stream.getTracks().forEach(t => t.stop()); node.port.onmessage = null; ctx.close(); };
     m.finish = async () => { if (m.dead) return []; release(); await pump(); if (m.dead) return []; m.dead = true; return (await post('end', new Blob([]))).texts; };      // 停下，把没说完的也识别出来
     m.close = () => { if (m.dead) return; m.dead = true; release(); post('end', new Blob([])).catch(() => {}); };
@@ -27,12 +27,12 @@
   const createSource = (ctx, stream) => ctx.createMediaStreamSource(stream);
   async function prepared() {
     cfg = await api('GET', '/voice'); if (cfg.ready) return true;
-    toast(cfg.downloading ? '识别模型还在下载' : '第一次用，先下载识别模型'); window.settings.open('voice'); return false;
+    toast(cfg.downloading ? $t('识别模型还在下载') : $t('第一次用，先下载识别模型')); window.settings.open('voice'); return false;
   }
 
   // ---- 听写 ----
   const put = texts => { for (const t of texts) { const at = input.selectionStart ?? input.value.length, before = input.value.slice(0, at), gap = /[A-Za-z0-9,.!?]$/.test(before) && /^[A-Za-z0-9]/.test(t) ? ' ' : ''; input.setRangeText(gap + t, at, input.selectionEnd ?? at, 'end'); } if (texts.length) { input.dispatchEvent(new Event('input')); input.scrollTop = input.scrollHeight; } };
-  const lit = on => { dict.classList.toggle('live', on); dict.setAttribute('aria-pressed', String(on)); dict.title = on ? '停止听写（Esc）' : '听写：说的话变成文字（⌘⇧M）'; if (!on) dict.style.removeProperty('--lv'); };
+  const lit = on => { dict.classList.toggle('live', on); dict.setAttribute('aria-pressed', String(on)); dict.title = on ? $t('停止听写（Esc）') : $t('听写：说的话变成文字（⌘⇧M）'); if (!on) dict.style.removeProperty('--lv'); };
   let opening = false;
   async function dictate() {
     if (opening || chat) return; if (mic) return stopDictate(); opening = true;
@@ -49,13 +49,13 @@
   const synth = window.speechSynthesis, han = /[\u3400-\u9fff\u3040-\u30ff]/, list = () => synth?.getVoices() || [];
   const pick = zh => { const vs = list().filter(v => zh ? /^zh|^cmn/i.test(v.lang) : /^en/i.test(v.lang)), want = cfg?.settings?.[zh ? 'zh' : 'en']; return vs.find(v => v.name === want) || vs.find(v => v.default) || vs.find(v => zh ? /CN/i.test(v.lang) : /US/i.test(v.lang)) || vs[0]; };
   // 表格、代码、链接这些念出来没法听，去掉或换个说法
-  const plain = t => t.replace(/```[\s\S]*?(```|$)/g, '。代码在屏幕上。').replace(/^\s*\|.*\|\s*$/gm, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, '链接').replace(/^\s*(#{1,6}|[-*+]|>)\s+/gm, '').replace(/[*_`~]{1,3}/g, '').replace(/\p{Extended_Pictographic}/gu, '').trim();
+  const plain = t => t.replace(/```[\s\S]*?(```|$)/g, $t('。代码在屏幕上。')).replace(/^\s*\|.*\|\s*$/gm, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, $t('链接')).replace(/^\s*(#{1,6}|[-*+]|>)\s+/gm, '').replace(/[*_`~]{1,3}/g, '').replace(/\p{Extended_Pictographic}/gu, '').trim();
   function speaker(idle) {
     let left = 0, dead = false, timer; const keep = new Set();
     const s = {
       get busy() { return left > 0; },
       say(raw) {
-        const t = plain(raw); if (dead || !/[\p{L}\p{N}]/u.test(t)) return; const zh = han.test(t), v = pick(zh); if (!synth || !v) return s.mute ||= (toast('这台电脑没有可用的朗读声音，只显示文字'), true);
+        const t = plain(raw); if (dead || !/[\p{L}\p{N}]/u.test(t)) return; const zh = han.test(t), v = pick(zh); if (!synth || !v) return s.mute ||= (toast($t('这台电脑没有可用的朗读声音，只显示文字')), true);
         const u = new SpeechSynthesisUtterance(t); u.voice = v; u.lang = v.lang; u.rate = cfg.settings.rate; keep.add(u); left++;
         const end = () => { if (!keep.delete(u)) return; clearTimeout(u.guard); left--; if (!left && !dead) idle(); };
         u.onend = u.onerror = end; u.onstart = () => { u.guard = setTimeout(end, 6000 + t.length * 450 / cfg.settings.rate); }; synth.speak(u);      // 系统偶尔不报「念完了」，到时间就当念完
@@ -73,7 +73,7 @@
 
   // ---- 语音聊天 ----
   let chat = null;
-  const SAY = { open: '正在打开麦克风…', listen: '在听，直接说', hear: '听着呢…', think: '正在想…', speak: '正在回答', wait: '要你确认，请点上面的按钮' };
+  const SAY = { open: $t('正在打开麦克风…'), listen: $t('在听，直接说'), hear: $t('听着呢…'), think: $t('正在想…'), speak: $t('正在回答'), wait: $t('要你确认，请点上面的按钮') };
   function show(st, text) { chat.st = st; bar.dataset.st = st; $('#vtext').textContent = text || SAY[st]; $('#vcut').hidden = !['think', 'speak'].includes(st); if (chat.mic) chat.mic.muted = !['listen', 'hear'].includes(st); }      // 念的时候不听，免得把自己的声音当成你说的
   const listen = () => { if (chat) { chat.turn = null; show('listen'); } };
   async function start() {
@@ -89,19 +89,19 @@
   function end() { if (!chat) return; const c = chat; chat = null; c.turn?.sp.stop(); c.mic?.close(); bar.hidden = true; talk.classList.remove('live'); talk.setAttribute('aria-pressed', 'false'); }
   const turn = () => { const t = { buf: '', at: 0, done: false }; t.sp = speaker(() => { if (chat?.turn !== t) return; if (t.done) listen(); else if (chat.st === 'speak') show('think'); }); return t; };
   async function heard(text) {
-    if (!['listen', 'hear'].includes(chat.st)) return; const c = chat; c.turn = turn(); show('think', '你说：' + text); c.sending = true;
+    if (!['listen', 'hear'].includes(chat.st)) return; const c = chat; c.turn = turn(); show('think', $t('你说：') + text); c.sending = true;
     try { await window.pda.sendText(text, true); if (chat === c) c.sid = window.pda.current()?.id; } catch (e) { toast(e.message); if (chat === c) listen(); } finally { c.sending = false; }
   }
   // 打断：不念了，还没答完的也停下，马上接着听
-  const cut = guard(async () => { if (!chat || !['think', 'speak'].includes(chat.st)) return; const t = chat.turn; t?.sp.stop(); chat.turn = null; show('think', '停下…'); if (!t?.done && window.pda.state() !== 'idle') await api('POST', `/sessions/${chat.sid}/stop`); listen(); });
+  const cut = guard(async () => { if (!chat || !['think', 'speak'].includes(chat.st)) return; const t = chat.turn; t?.sp.stop(); chat.turn = null; show('think', $t('停下…')); if (!t?.done && window.pda.state() !== 'idle') await api('POST', `/sessions/${chat.sid}/stop`); listen(); });
   function flush(all) { const t = chat.turn, [xs, at] = sentences(t.buf, t.at, all); t.at = at; for (const x of xs) t.sp.say(x); if (t.sp.busy && chat.st !== 'wait') show('speak'); }
   function event(e) {
     const t = chat?.turn; if (!t || t.done) return;
     if (e.type === 'delta') { t.buf += e.text; flush(); }
     else if (e.type === 'assistant') { t.buf = e.text; flush(true); t.buf = ''; t.at = 0; }
-    else if (e.type === 'approval') { t.sp.say('需要你确认一下。'); show('wait'); }
+    else if (e.type === 'approval') { t.sp.say($t('需要你确认一下。')); show('wait'); }
     else if (e.type === 'approval_done') show(t.sp.busy ? 'speak' : 'think');
-    else if (e.type === 'error') t.sp.say('出错了，看一下屏幕。');
+    else if (e.type === 'error') t.sp.say($t('出错了，看一下屏幕。'));
     else if (e.type === 'done') { t.done = true; if (!t.sp.busy) listen(); }
   }
   talk.onclick = guard(start); $('#vend').onclick = end; $('#vcut').onclick = cut;
@@ -112,6 +112,6 @@
   });
   addEventListener('pagehide', () => synth?.cancel());
   window.voice = { event, voices: zh => list().filter(v => zh ? /^zh|^cmn/i.test(v.lang) : /^en/i.test(v.lang)), moved: id => { if (chat && !chat.sending && id !== chat.sid) end(); }, away: () => { end(); if (mic) guard(stopDictate)(); },
-    preview(zh, s) { cfg = { settings: s }; synth?.cancel(); speaker(() => {}).say(zh ? '你好，我是你的助手。今天是个好日子。' : 'Hello, I am your assistant.'); } };
+    preview(zh, s) { cfg = { settings: s }; synth?.cancel(); speaker(() => {}).say(zh ? $t('你好，我是你的助手。今天是个好日子。') : 'Hello, I am your assistant.'); } };
   lit(false);
 })();

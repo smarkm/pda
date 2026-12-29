@@ -18,7 +18,7 @@
   }
   function paint() {
     CSS.highlights.set('find', new Highlight(...hits)); if (hits[at]) { const h = new Highlight(hits[at]); h.priority = 1; CSS.highlights.set('find-on', h); } else CSS.highlights.delete('find-on');
-    count.textContent = !q.value ? '' : !hits.length ? '没有找到' : `${at + 1} / ${hits.length}${hits.length >= MAX ? '+' : ''}`; $('#findprev').disabled = $('#findnext').disabled = !hits.length;
+    count.textContent = !q.value ? '' : !hits.length ? $t('没有找到') : `${at + 1} / ${hits.length}${hits.length >= MAX ? '+' : ''}`; $('#findprev').disabled = $('#findnext').disabled = !hits.length;
   }
   function reveal(r) {
     const from = r.startContainer.parentElement;

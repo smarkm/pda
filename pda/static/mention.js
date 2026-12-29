@@ -49,7 +49,7 @@
       const name = mark(x.text.slice(cut), cut), dir = mark(x.text.slice(0, cut), 0); name.className = 'fl'; dir.className = 'where';
       o.id = 'opt' + i; o.setAttribute('role', 'option'); o.title = x.text; o.append(name, dir);
       o.onpointerdown = e => { e.preventDefault(); choose(i); }; o.onpointermove = () => { if (at !== i) { at = i; paint(false); } }; return o;
-    }), el('div', 'note hint', items.length ? `↑↓ 选择　回车插入　Tab 进入文件夹　Esc 关闭${total > items.length ? `　共 ${total} 个，继续打字缩小范围` : ''}` : '没有匹配的文件'));
+    }), el('div', 'note hint', items.length ? $t`↑↓ 选择　回车插入　Tab 进入文件夹　Esc 关闭${total > items.length ? $t`　共 ${total} 个，继续打字缩小范围` : ''}` : $t('没有匹配的文件')));
     box.hidden = false; input.setAttribute('aria-expanded', 'true'); paint(true);
   }
   function paint(scroll) {

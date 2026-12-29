@@ -10,7 +10,7 @@ module.exports = function terminals({ ipcMain, allowed, send, python, env }) {
   const size = (c, r) => [Math.min(Math.max(c | 0, 2), 500), Math.min(Math.max(r | 0, 1), 300)];
 
   function open({ cwd, cols, rows }) {
-    if (!path.isAbsolute(cwd || '') || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error('文件夹不存在：' + cwd);
+    if (!path.isAbsolute(cwd || '') || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error($t('文件夹不存在：') + cwd);
     const id = next++, proc = spawn(python, ['-I', path.join(__dirname, 'ptyhost.py'), cwd, ...size(cols, rows).map(String)], { env: env(), stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
     const t = { id, cwd, proc, chunks: [], kept: 0, waiting: 0, busy: false };
     all.set(id, t);

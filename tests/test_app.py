@@ -741,3 +741,36 @@ def test_skill_repo(tmp_path):
         await h.install(r["id"], "evil"); assert [p.name for p in (config.HOME / "skills/hub-evil").rglob("*")] == ["SKILL.md"]
         await h.uninstall("hub-evil"); h.remove(r["id"]); assert not h.file(r["id"], ".tgz").exists() and not list(hub.DIR.glob("tmp-*"))
     run(go, tmp_path)
+
+
+def test_dialog_sizes():
+    from starlette.testclient import TestClient
+    from pda.server import create_app
+    config.init_home()
+    with TestClient(create_app("tok"), base_url="http://127.0.0.1:1") as c:
+        assert c.get("/?token=tok").status_code == 200
+        put, now = lambda **b: c.put("/api/dialogs", json=b).status_code, lambda: c.get("/api/info").json()["dialogs"]
+        assert put(id="dlg", w=900, h=600) == 200 and put(id="pick", w=700) == 200 and now() == {"dlg": {"w": 900, "h": 600}, "pick": {"w": 700}}
+        assert put(id="dlg") == 200 and now() == {"pick": {"w": 700}} and put(id="../x", w=300) == 400 and put(id="dlg", w=5) == 400
+
+
+def test_translations_complete():
+    """界面上的中文都要有译文，占位符也要对得上。缺了就运行 python tests/words.py 看差哪些。"""
+    import re, words
+    from pda import lang
+    for f in lang.DIR.glob("*.json"):
+        assert words.missing(f.stem) == [], f.stem
+        for k, v in json.loads(f.read_text(encoding="utf-8")).items():
+            assert k == "_name" or set(re.findall(r"\{(\d+)", k)) == set(re.findall(r"\{(\d+)", v)), k
+
+
+def test_switch_language():
+    from starlette.testclient import TestClient
+    from pda.server import create_app
+    config.init_home()
+    with TestClient(create_app("tok"), base_url="http://127.0.0.1:1") as c:
+        assert c.get("/lang.js").status_code == 401 and c.get("/?token=tok").status_code == 200
+        assert '<html lang="zh-CN">' in c.get("/").text and c.get("/lang.js").text == "window.DICT = {};\n" and [o["id"] for o in c.get("/api/lang").json()["options"]] == ["zh-CN", "en"]
+        for bad in ("../x", "fr", ""): assert c.put("/api/lang", json={"id": bad}).status_code == 400
+        assert c.put("/api/lang", json={"id": "en"}).status_code == 200 and '<html lang="en">' in c.get("/").text and '"保存": "Save"' in c.get("/lang.js").text
+        c.put("/api/lang", json={"id": "zh-CN"})
