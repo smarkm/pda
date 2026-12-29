@@ -8,7 +8,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from . import docs
+from . import docs, net
 from .config import HOME, get_key
 
 LIMIT = 16000
@@ -34,6 +34,13 @@ class Roots:
     def __init__(self, main, extra=()):
         self.main = Path(main).resolve()
         self.items = [(self.main, True)] + [(Path(f["path"]).resolve(), not f.get("readonly")) for f in extra]
+
+    def lend(self, folders):
+        """再借几个只读的文件夹（技能）。已经能访问的不动，免得把可写的变成只读。"""
+        for f in folders:
+            f = Path(f).resolve()
+            if not any(f.is_relative_to(r) for r, _ in self.items):
+                self.items.append((f, False))
 
     def resolve(self, path: str, write=False) -> Path:
         """相对路径按主文件夹算；其他文件夹用绝对路径。"""
@@ -283,6 +290,74 @@ def shell_tools(roots: Roots, cfg):
     return [run_command]
 
 
+ENGINES = {"tavily": "Tavily", "brave": "Brave", "searxng": "SearXNG"}
+
+
+def searxng_page(text: str) -> list[dict]:
+    """从 SearXNG 的网页里取结果（simple 主题，官方现在唯一的主题）。"""
+    from lxml import html as dom
+    out, line = [], lambda n: " ".join(n.text_content().split()) if n is not None else ""
+    for a in dom.document_fromstring(text or "<p>").iterfind(".//article"):
+        if "result" not in (a.get("class") or "").split():
+            continue
+        link = a.find(".//h3//a")
+        if link is None or not (link.get("href") or "").startswith(("http://", "https://")):
+            continue
+        body = next((p for p in a.iterfind(".//p") if "content" in (p.get("class") or "").split() and "empty_element" not in p.get("class")), None)
+        out.append({"title": line(link), "url": link.get("href"), "snippet": line(body)[:500]})
+    return out[:8]
+
+
+async def search(cfg, query: str) -> dict:
+    """搜索。失败时抛出的 ValueError 直接写明原因和怎么修。"""
+    name, key = ENGINES[cfg.provider], get_key(cfg.provider)
+    stop = "。先把这个原因告诉用户，不要换工具反复试，也不要猜网址"
+    if cfg.provider == "searxng":
+        if not cfg.url:
+            raise ValueError("配置文件的 search 里还没填 SearXNG 的 url" + stop)
+        base = cfg.url.strip().rstrip("/").removesuffix("/search")
+        ask = ("GET", base + "/search", {"params": {"q": query, "format": "json"}})
+        pick = lambda d: [(x.get("title", ""), x["url"], x.get("content") or "") for x in d["results"][:8]]
+    elif not key:
+        raise ValueError(f"还没填 {name} 的密钥，到「设置 → 密钥」里填" + stop)
+    elif cfg.provider == "tavily":
+        ask = ("POST", "https://api.tavily.com/search", {"headers": {"Authorization": f"Bearer {key}"}, "json": {"query": query, "max_results": 8}})
+        pick = lambda d: [(x["title"], x["url"], x["content"]) for x in d["results"]]
+    else:
+        ask = ("GET", "https://api.search.brave.com/res/v1/web/search", {"headers": {"X-Subscription-Token": key}, "params": {"q": query, "count": 8}})
+        pick = lambda d: [(x["title"], x["url"], x.get("description", "")) for x in d.get("web", {}).get("results", [])]
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=cfg.provider == "searxng") as c:
+            r = await c.request(ask[0], ask[1], **ask[2])
+            if cfg.provider == "searxng" and r.status_code == 403:      # 它默认不开 JSON 输出，改读网页版的结果
+                page = await c.get(ask[1], params={"q": query})
+                if page.status_code == 200 and (found := searxng_page(page.text)):
+                    return {"results": found}
+    except httpx.TimeoutException:
+        raise ValueError(f"{name} 30 秒没有回应" + stop) from None
+    except httpx.HTTPError as e:
+        raise ValueError(f"连不上 {name}：{await net.diagnose(ask[1], e)}" + stop) from None
+    if r.status_code != 200:
+        why = {429: "请求太频繁或额度用完了"}.get(r.status_code, f"返回 {r.status_code}：{r.text[:200]}")
+        if cfg.provider == "searxng" and r.status_code == 403:
+            why = "连上了，但没有打开 JSON 输出，网页版里也没读到结果。在 SearXNG 的 settings.yml 里，search 下面的 formats 加一行 - json，保存后重启 SearXNG"
+        elif cfg.provider != "searxng" and r.status_code in (401, 403, 422):
+            why = f"没有接受请求，多半是密钥不对或没有开通（{r.status_code}）：{r.text[:200]}"
+        raise ValueError(f"{name} {why}" + stop)
+    try:
+        d = r.json()
+        found = pick(d)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError(f"{name} 返回的不是搜索结果，检查配置里的 url 是不是填对了（现在是 {cfg.url or ask[1]}）" + stop) from None
+    out = {"results": [{"title": t, "url": u, "snippet": s[:500]} for t, u, s in found]}
+    if not found:
+        down = "、".join(" ".join(map(str, x)) if isinstance(x, list) else str(x) for x in d.get("unresponsive_engines") or [])
+        if down:
+            raise ValueError(f"{name} 能用，但它背后的搜索引擎这次都没给结果：{down[:300]}。可以过一会再试，或在 SearXNG 里多开几个引擎" + stop)
+        out["note"] = "没有搜到，换个说法再试一次"
+    return out
+
+
 def web_tools(cfg):
     async def fetch_url(url: str) -> dict:
         """读取一个网页或文本链接，返回正文。
@@ -316,24 +391,14 @@ def web_tools(cfg):
         raise ValueError("跳转次数太多")
 
     async def web_search(query: str) -> dict:
-        """搜索网页，返回标题、链接和摘要。要引用细节时再用 fetch_url 读原文。
+        return await search(cfg, query)
+    web_search.__doc__ = f"""用 {ENGINES.get(cfg.provider, "")} 搜索网页，返回标题、链接和摘要。要引用细节时再用 fetch_url 读原文。
 
-        Args:
-            query: 搜索词
-        """
-        key = get_key(cfg.provider)
-        async with httpx.AsyncClient(timeout=30) as c:
-            if cfg.provider == "tavily":
-                r = await c.post("https://api.tavily.com/search", headers={"Authorization": f"Bearer {key}"}, json={"query": query, "max_results": 8})
-                pick = lambda d: [(x["title"], x["url"], x["content"]) for x in d["results"]]
-            elif cfg.provider == "brave":
-                r = await c.get("https://api.search.brave.com/res/v1/web/search", headers={"X-Subscription-Token": key or ""}, params={"q": query, "count": 8})
-                pick = lambda d: [(x["title"], x["url"], x.get("description", "")) for x in d.get("web", {}).get("results", [])]
-            else:
-                r = await c.get(cfg.url.rstrip("/") + "/search", params={"q": query, "format": "json"})
-                pick = lambda d: [(x["title"], x["url"], x.get("content", "")) for x in d["results"][:8]]
-            r.raise_for_status()
-            return {"results": [{"title": t, "url": u, "snippet": s[:500]} for t, u, s in pick(r.json())]}
+    查现在的情况时，搜索词里不用写年份；要写就按今天的日期写。
+
+    Args:
+        query: 搜索词
+    """
 
     return [fetch_url] + ([web_search] if cfg.provider != "none" else [])
 

@@ -181,7 +181,16 @@ def load_or_default() -> tuple[Config, str]:
 
 def problems(e: Exception) -> str:
     if isinstance(e, ValidationError):
-        return "\n".join(i["msg"].removeprefix("Value error, ") if i["type"] == "value_error" else f"{'.'.join(map(str, i['loc']))}：{i['msg']}" for i in e.errors())
+        def line(i):
+            where = ".".join(map(str, i["loc"]))
+            if i["type"] == "value_error":
+                return i["msg"].removeprefix("Value error, ")
+            if i["type"] == "extra_forbidden":
+                return f"PDA 不认识「{where}」这一项，把它删掉" + ("。formats 要加在 SearXNG 自己的 settings.yml 里，不是这里" if where == "search.formats" else "，或检查有没有拼错、缩进对不对")
+            if i["type"] == "missing":
+                return f"缺少「{where}」"
+            return f"「{where}」填得不对：{i['msg']}"
+        return "\n".join(line(i) for i in e.errors())
     return str(e)
 
 

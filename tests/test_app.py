@@ -380,6 +380,91 @@ def test_voice(tmp_path, monkeypatch):
     finally: import shutil; shutil.rmtree(voice.DIR, ignore_errors=True)
 
 
+def test_allow_all_web(tmp_path):
+    async def go(e, sid):
+        asks = lambda ev: [x["detail"]["args"]["url"] for x in ev if x["type"] == "approval"]
+        f = lambda u: call("fetch_url", url=u)
+        ev, _ = await turn(e, sid, f("http://a.invalid/1"), f("http://b.invalid/2"), "好", choices=[("all",)]); assert asks(ev) == ["http://a.invalid/1"]
+        ev, _ = await turn(e, sid, f("http://192.168.1.1/x"), f("http://nas.local/"), f("http://127.0.0.1:9/"), "好", choices=[("deny",)] * 3)
+        assert len(asks(ev)) == 3 and not any(x["all_label"] for x in ev if x["type"] == "approval")           # 局域网和本机照旧问
+        ev, _ = await turn(e, sid, call("write_file", path="q.txt", content="1"), "好", choices=[("deny",)]); assert any(x["type"] == "approval" for x in ev)
+        g = e.store.new_session(tmp_path, "general", "local")["id"]; look = lambda ev: [x["detail"]["guess"] for x in ev if x["type"] == "approval"]
+        ev, _ = await turn(e, g, f("http://made-up.invalid/"), "好", choices=[("deny",)]); assert look(ev) == [False]                      # 这里用户的话里就有（测试把步骤写在消息里）
+        other = e.store.new_session(tmp_path, "general", "local")["id"]
+        ev, _ = await turn(e, other, f("http://a.invalid/1"), "好", choices=[("deny",)]); assert asks(ev)            # 不带到别的对话
+    run(go, tmp_path)
+
+
+def test_search(tmp_path, monkeypatch):
+    import httpx
+    real, R, seen = httpx.AsyncClient, httpx.Response, []
+    def ask(serve, provider="searxng", url="http://search:8888/"):
+        monkeypatch.setattr(tools.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(lambda q: (seen.append(q), serve)[1])))
+        monkeypatch.setattr(tools, "get_key", lambda n: "k")
+        try: return asyncio.run(tools.search(config.Search(provider=provider, url=url), "油价"))
+        except ValueError as x: return str(x)
+        finally: monkeypatch.setattr(tools.httpx, "AsyncClient", real)
+    hit = {"title": "t", "url": "http://a", "content": None}
+    assert ask(R(200, json={"results": [hit]}))["results"][0]["snippet"] == "" and str(seen[-1].url).startswith("http://search:8888/search?q=")
+    ask(R(200, json={"results": []}), url="http://search:8888/search"); assert seen[-1].url.path == "/search"
+    assert "- json" in ask(R(403)) and "太频繁" in ask(R(429)) and "不是搜索结果" in ask(R(200, text="<html>"))
+    x = ask(R(200, json={"results": [], "unresponsive_engines": [["google", "CAPTCHA"]]})); assert "google CAPTCHA" in x and "不要猜网址" in x
+    assert "密钥不对" in ask(R(401), "brave") and "没填" not in ask(R(401), "tavily")
+    assert "没有服务在听" in asyncio.run(_fail(tools.search(config.Search(provider="searxng", url="http://127.0.0.1:9"), "x")))
+    f = tools.web_tools(config.Search(provider="searxng", url="http://s"))[1]; assert "SearXNG" in f.__doc__ and f.__name__ == "web_search"
+    page = '''<html><body><div id="urls"><article class="result result-default category-general"><a href="https://www.paultan.org/x" class="url_header" rel="noreferrer"><div class="url_wrapper"><span>paultan</span></div></a><h3><a href="https://www.paultan.org/x" rel="noreferrer"><span class="highlight">RON95</span> 油价 &amp; 更新</a></h3><p class="content">
+        本周 <span class="highlight">RON97</span> 每升 …</p></article><article class="result result-images"><h3><a href="javascript:1">坏</a></h3></article>
+        <article class="result"><h3><a href="http://b/">乙</a></h3><p class="content empty_element">This site did not provide any description.</p></article></div></body></html>'''
+    def closed(q): return R(403) if "format" in q.url.params else R(200, text=page)                  # 默认只开网页格式
+    monkeypatch.setattr(tools.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(closed)))
+    assert asyncio.run(tools.search(config.Search(provider="searxng", url="http://search:8888"), "油价"))["results"] == [{"title": "RON95 油价 & 更新", "url": "https://www.paultan.org/x", "snippet": "本周 RON97 每升 …"}, {"title": "乙", "url": "http://b/", "snippet": ""}]
+    monkeypatch.setattr(tools.httpx, "AsyncClient", real); assert tools.searxng_page("") == []
+    async def go(e, sid): await turn(e, sid, "好"); assert "没有联网搜索" in json.dumps(fake_llm.requests[-1]["messages"][0], ensure_ascii=False)
+    run(go, tmp_path)
+
+
+async def _fail(c):
+    try: await c
+    except ValueError as x: return str(x)
+    raise AssertionError("应该失败")
+
+
+def test_config_messages():
+    def msg(text):
+        try: config.parse(text)
+        except Exception as e: return config.problems(e)
+    base = (Path(config.__file__).parent / "default_config.yaml").read_text()
+    assert "settings.yml" in msg(base.replace("  provider: none", "  provider: searxng\n  url: http://search:8888\n  formats:\n    - json"))
+    assert "不认识「search.urll」" in msg(base.replace("  provider: none", "  provider: none\n  urll: x")) and "填得不对" in msg(base.replace("provider: none", "provider: google"))
+
+
+def test_logs_clean(tmp_path, monkeypatch):
+    from pda import logs
+    bad = ["sk-abcdefghijklmnop1234", "tvly-ABCDEFGHIJKLMN", "abc.def.ghi12345", "s3cr3tvalue9", "MIIEvQIBADAN"]
+    dirty = f'Authorization: Bearer {bad[2]} key {bad[0]} {bad[1]} http://127.0.0.1:1/?token={bad[3]}&x=1 {{"api_key": "{bad[3]}"}} -----BEGIN PRIVATE KEY-----\\n{bad[4]}'
+    c = logs.clean(dirty); assert not any(x in c for x in bad) and "x=1" in c and "http://127.0.0.1:1/" in c
+    assert logs.clean("上下文 32768 token，工具 fetch_url 没成功：404") == "上下文 32768 token，工具 fetch_url 没成功：404"
+    monkeypatch.setattr(logs, "DIR", tmp_path); assert logs.tail("engine") == ""
+    (tmp_path / "engine.log.1").write_text("旧1\n旧2\n"); (tmp_path / "engine.log").write_text("新\n"); assert logs.tail("engine") == "旧1\n旧2\n新\n" and logs.tail("engine", 8) .endswith("新\n") and "旧1" not in logs.tail("engine", 8)
+
+
+def test_dirs(tmp_path):
+    from fastapi.testclient import TestClient
+    from pda.server import create_app
+    for n in ("b", "A", ".hid", "X.app"): (tmp_path / n).mkdir()
+    (tmp_path / "f.txt").write_text("x")
+    with TestClient(create_app("t"), base_url="http://127.0.0.1:1") as c:
+        assert c.get("/api/dirs").status_code in (401, 403) and c.get("/api/logs/engine").status_code in (401, 403)
+        c.get("/?token=t"); g = lambda p: c.get("/api/dirs", params={"path": p})
+        r = g(str(tmp_path)).json(); assert r["dirs"] == ["A", "b"] and r["parent"] == str(tmp_path.parent) and g("/").json()["parent"] is None and g("~").json()["path"] == r["home"]
+        assert g("rel").status_code == 400 and g(str(tmp_path / "f.txt")).status_code == 404 and c.get("/api/logs/..").status_code in (400, 404)
+        pr = c.post("/api/projects", json={"name": "甲", "workspace": str(tmp_path), "folders": []}).json(); hid = lambda: next(x["hidden"] for x in c.get("/api/projects").json() if x["id"] == pr["id"])
+        assert hid() == 0 and c.put(f"/api/projects/{pr['id']}/hidden", json={"hidden": True}).status_code == 200 and hid() == 1
+        c.put(f"/api/projects/{pr['id']}", json={"name": "乙", "workspace": str(tmp_path), "folders": []}); assert hid() == 1; c.delete(f"/api/projects/{pr['id']}")
+        n = lambda name: c.post("/api/dirs", json={"path": str(tmp_path), "name": name}).status_code
+        assert [n("新的"), n("新的"), n("../x"), n("..")] == [200, 409, 400, 400] and (tmp_path / "新的").is_dir()
+
+
 def test_unreachable(tmp_path):
     root = URL.removesuffix("/v1")
     async def go(e, sid):
@@ -598,7 +683,7 @@ def test_http_guard():
         assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 400
         tools.Roots(d).prepare_scratch(); assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 200 and not (d / ".tmp").exists()
         assert "订阅地址" in c.post("/api/panels", json={"type": "feed", "title": "a", "config": {"urls": ""}}).json()["detail"]
-        td = c.post("/api/panels", json={"type": "todo", "title": "待办"}).json(); put = lambda v: c.put(f"/api/panels/{td['id']}/color", json={"color": v}).status_code; assert [put(v) for v in ("blue", "#12ab9f", "", "red;x", "#12", "url(x)", "#a1b2c3")] == [200, 200, 200, 400, 400, 400, 200]; assert c.put(f"/api/panels/{td['id']}", json={"type": "todo", "title": "待办"}).json()["color"] == "#a1b2c3"; c.put(f"/api/panels/{td['id']}/todos", json={"todos": [{"id": 1, "text": "买菜"}]})
+        td = c.post("/api/panels", json={"type": "todo", "title": "待办"}).json(); fr = lambda: [x["frost"] for x in c.get("/api/panels").json()]; c.put("/api/panel-frost", json={"on": True, "id": td["id"]}); assert sum(fr()) == 1; c.put("/api/panel-frost", json={"on": True}); assert all(fr()); c.put("/api/panel-frost", json={"on": False}); assert not any(fr()) and c.put("/api/panel-frost", json={"on": True, "id": "x"}).status_code == 404; put = lambda v: c.put(f"/api/panels/{td['id']}/color", json={"color": v}).status_code; assert [put(v) for v in ("blue", "#12ab9f", "", "red;x", "#12", "url(x)", "#a1b2c3")] == [200, 200, 200, 400, 400, 400, 200]; assert c.put(f"/api/panels/{td['id']}", json={"type": "todo", "title": "待办"}).json()["color"] == "#a1b2c3"; c.put(f"/api/panels/{td['id']}/todos", json={"todos": [{"id": 1, "text": "买菜"}]})
         assert c.get("/api/panels").json()[0]["data"]["todos"][0]["text"] == "买菜"
         c.put(f"/api/panels/{td['id']}", json={"type": "todo", "title": "改名"}); assert c.get("/api/panels").json()[0]["data"]["todos"]
         assert c.delete(f"/api/panels/{td['id']}").status_code == 200
@@ -617,3 +702,42 @@ def test_http_guard():
         s = c.patch(f"/api/sessions/{s['id']}", json={"folders": [], "tools": None}).json()
         assert s["folders"] == [] and s["tools"] is None
         assert c.delete(f"/api/sessions/{s['id']}").status_code == 200
+
+
+def test_skill_repo(tmp_path):
+    """仓库：找技能、修小毛病、挡住越界路径、更新和本地改动、卸载不直接删；装好后助手能读附件、不能改。"""
+    import io, tarfile
+    from pda import hub
+    src = tmp_path / "repo"; a = src / "skills/a-dir"; (a / "scripts").mkdir(parents=True); (a / "guide").mkdir()
+    (a / "SKILL.md").write_text("---\nname: hub-one\ndescription: " + "长" * 1100 + "\nallowed-tools: [Bash, Read]\n---\n正文甲")
+    (a / "guide/more.md").write_text("附件内容"); (a / "scripts/go.sh").write_text("echo 跑起来了"); (src / "skills/bad").mkdir(); (src / "skills/bad/SKILL.md").write_text("没有开头")
+    os.symlink("/etc/hosts", a / "link.txt")
+    for bad in ("随便", "a/..", "https://evil.com/a/b", "https://github.com/a/b/tree/main/../x", str(tmp_path / "nope")):
+        with pytest.raises(ValueError): hub.parse(bad)
+    assert hub.parse("https://github.com/o/r/tree/main/skills/x")["name"] == "o/r@main/skills/x"
+
+    async def go(e, sid):
+        h = e.hub; id = h.add(str(src)); await h.jobs[id]
+        s, = h.listing()["skills"]; assert s["name"] == "hub-one" and s["state"] == "" and h.view(id, s["path"])["code"] == ["scripts/go.sh"]
+        await h.install(id, s["path"]); d = config.HOME / "skills/hub-one"
+        assert not (d / "link.txt").exists() and "正文甲" in (d / "SKILL.md").read_text() and h.listing()["skills"][0]["state"] == "installed"
+        ev, asked = await turn(e, sid, call("load_skill", skill_name="hub-one"), call("read_file", path=str(d / "guide/more.md")), call("write_file", path=str(d / "SKILL.md"), content="x"), "完", choices=[("once",)] * 3)
+        text = json.dumps(results(ev), ensure_ascii=False); assert "正文甲" in text and "附件内容" in text and "只读" in text
+        assert "run_skill_script" not in {t["function"]["name"] for t in fake_llm.requests[-1]["tools"]} and str(d.parent) in json.dumps(fake_llm.requests[-1]["messages"], ensure_ascii=False)
+        (a / "guide/more.md").write_text("新内容"); h.fetch(id); await h.jobs[id]; assert h.listing()["skills"][0]["state"] == "update"
+        (d / "mine.txt").write_text("我加的")
+        with pytest.raises(FileExistsError): await h.install(id, s["path"])
+        await h.install(id, s["path"], True); assert (d / "guide/more.md").read_text() == "新内容" and any(p.name.startswith("hub-one-") and (p / "mine.txt").exists() for p in hub.GONE.iterdir())
+        await h.uninstall("hub-one"); assert not d.exists() and h.listing()["skills"][0]["state"] == ""
+        for n in ("..", "../x", "没有"):
+            with pytest.raises(KeyError): await h.uninstall(n)
+
+        r = {**hub.parse("o/r"), "fetched": 0, "error": ""}; e.store.put("skill_repos", [r]); buf = io.BytesIO()       # 恶意压缩包
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            def put(name, data=b"x", **k):
+                m = tarfile.TarInfo(name); m.size = len(data); [setattr(m, *kv) for kv in k.items()]; t.addfile(m, io.BytesIO(data))
+            put("r-1/evil/SKILL.md", "---\nname: hub-evil\ndescription: 坏的\n---\n".encode()); put("r-1/evil/../../../../out.txt"); put("/abs/evil/x"); put("r-1/evil/ln", b"", type=tarfile.SYMTYPE, linkname="/etc/passwd")
+        h.file(r["id"], ".tgz").write_bytes(buf.getvalue()); h.file(r["id"], ".json").write_text(json.dumps(h._index(r)))
+        await h.install(r["id"], "evil"); assert [p.name for p in (config.HOME / "skills/hub-evil").rglob("*")] == ["SKILL.md"]
+        await h.uninstall("hub-evil"); h.remove(r["id"]); assert not h.file(r["id"], ".tgz").exists() and not list(hub.DIR.glob("tmp-*"))
+    run(go, tmp_path)

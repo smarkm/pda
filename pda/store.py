@@ -24,8 +24,12 @@ class Store:
         for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER")):          # 旧数据库补上新列
             if col not in have:
                 self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {kind}")
-        if "color" not in {r["name"] for r in self.db.execute("PRAGMA table_info(panels)")}:
-            self.db.execute("ALTER TABLE panels ADD COLUMN color TEXT")
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(panels)")}
+        for col, kind in (("color", "TEXT"), ("frost", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE panels ADD COLUMN {col} {kind}")
+        if "hidden" not in {r["name"] for r in self.db.execute("PRAGMA table_info(projects)")}:
+            self.db.execute("ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
 
     def q(self, sql, *args):
         with self.lock:

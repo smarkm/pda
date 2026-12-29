@@ -6,7 +6,9 @@ set -e
 cd "$(dirname "$0")"
 REPO="$PWD"
 zsh start.command --setup
-DEST="$HOME/Applications"; OUT="$DEST/PDA.app"; TMP="$(mktemp -d)/PDA.app"
+DEST="$HOME/Applications"; [ -d /Applications/PDA.app ] && DEST=/Applications      # 用户挪过位置就更新原来那个，不多生成一份
+OUT="$DEST/PDA.app"; TMP="$(mktemp -d)/PDA.app"
+if pgrep -f "PDA.app/Contents/MacOS/" >/dev/null; then echo "PDA 还开着。请先按 ⌘Q 退出，再运行一次。"; exit 1; fi
 echo "正在生成 PDA.app…"
 ditto desktop/node_modules/electron/dist/Electron.app "$TMP"
 P="$TMP/Contents/Info.plist"

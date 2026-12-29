@@ -157,13 +157,24 @@
     const mark = () => { for (const b of btns) b.setAttribute('aria-pressed', String((p.color || '') === b.dataset.id)); own.classList.toggle('on', custom(p.color)); own.style.background = custom(p.color) ? p.color : ''; };
     mark(); row.append(...btns, own); row.setAttribute('role', 'group'); row.setAttribute('aria-label', '背景颜色'); w.append(el('span', 'note', '背景颜色'), row); return w;
   }
+  // ---- 磨砂：截图、共享屏幕时把内容糊掉。存在本机，刷新、重启后还是糊的 ----
+  const EYE = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.5"/></svg>', EYE_OFF = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 6.3C2.9 7.8 2 10 2 10s3 5.5 8 5.5c1.4 0 2.6-.4 3.700-1M7.9 4.8A7.6 7.6 0 0 1 10 4.5c5 0 8 5.5 8 5.5s-.7 1.5-2 2.9M3 3l14 14"/></svg>';
+  function eye(b, on, what) { b.innerHTML = on ? EYE_OFF : EYE; b.classList.toggle('on', !!on); b.setAttribute('aria-pressed', String(!!on)); b.title = on ? `显示${what}` : `磨砂${what}，截图或共享屏幕时用`; b.setAttribute('aria-label', b.title); }
+  function veil(c, on) { c.classList.toggle('frost', !!on); for (const x of c.querySelectorAll('.pbody,.pfoot')) x.inert = !!on; const b = c.querySelector('.peye'); if (b) eye(b, on, '内容'); }
+  function veilAll() { const b = $('#panelfrost'); b.hidden = !list.length; eye(b, list.length && list.every(p => p.frost), '全部面板'); }
+  async function frost(on, id) {
+    document.activeElement?.blur?.(); edits++; for (const p of list) if (!id || p.id === id) { p.frost = on ? 1 : 0; const c = grid.querySelector(`[data-id="${p.id}"]`); if (c) veil(c, on); } veilAll();      // 先糊掉，再保存
+    await api('PUT', '/panel-frost', { on, id: id || null }); edits++;
+  }
+  const frostAll = guard(() => frost(!list.every(p => p.frost))); $('#panelfrost').onclick = frostAll;
+  document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'KeyB' && on() && list.length) { e.preventDefault(); frostAll(); } });
   function card(p) {
     const c = el('section', 'panel'), h = el('div', 'phead'), more = el('button', '', '⋯'), f = el('div', 'pfoot'); c.dataset.id = p.id; c.setAttribute('aria-label', p.title); more.setAttribute('aria-label', '更多');
     const full = big === p.id, seen = shown(), i = seen.findIndex(x => x.id === p.id), swap = guard(async (a, b) => { const ids = seen.map(x => x.id); [ids[a], ids[b]] = [ids[b], ids[a]]; await reorder(ids); });
     more.onclick = () => window.sidebar.popup(more, [swatches(p), ['编辑…', () => edit(p)], !full && i > 0 && ['往前移', () => swap(i, i - 1)], !full && i < seen.length - 1 && ['往后移', () => swap(i, i + 1)], ['删除…', guard(async () => { if (confirm(`删除面板「${p.title}」？` + (p.type === 'todo' ? '里面的待办也会删掉。' : ''))) { await api('DELETE', '/panels/' + p.id); load(); } }), 'bad']]);
     const max = el('button', 'pmaxi', full ? '⤡' : '⤢'), label = full ? '还原（Esc）' : '放大到整个看板区'; max.title = label; max.setAttribute('aria-label', label); max.onclick = () => enlarge(full ? null : p.id);
     h.ondblclick = e => { if (!e.target.closest('button')) enlarge(full ? null : p.id); };
-    const btns = [max, more];
+    const see = el('button', 'peye'); see.onclick = guard(() => frost(!(list.find(x => x.id === p.id) || p).frost, p.id)); const btns = [see, max, more];
     if (p.type !== 'todo') {
       const re = el('button', 'pre' + (p.busy && p.type !== 'system' || busy.has(p.id) ? ' spinning' : ''), '↻'), what = p.type === 'schedule' ? '现在再运行一次' : '立即刷新'; re.title = what; re.setAttribute('aria-label', what);
       re.onclick = guard(() => refresh(p)); btns.unshift(re);
@@ -173,7 +184,7 @@
     if (p.error) { const x = el('span', 'bad', '没更新成功：' + p.error); x.title = p.error; f.append(x); } else if (p.data?.warning) { const x = el('span', 'bad', p.data.warning); x.title = p.data.warning; f.append(x); }
     else if (p.updated && !['todo', 'system'].includes(p.type)) f.append(el('span', '', ago(p.updated) + '更新'));
     if (p.data?.session) { const l = el('button', 'link', '打开对话 ›'); l.onclick = guard(async () => { const s = (await api('GET', '/sessions')).find(x => x.id === p.data.session); if (s) { window.pda.open(s); window.sidebar.refresh(); } }); f.append(l); }
-    c.append(h, content(p)); if (f.children.length) c.append(f); if (!full) c.append(resizer(c, p)); return c;
+    c.append(h, content(p)); if (f.children.length) c.append(f); if (!full) c.append(resizer(c, p)); veil(c, p.frost); return c;
   }
   const busy = new Set();      // 正在手动刷新的
   async function refresh(p) {
@@ -185,7 +196,7 @@
   const shown = () => list.filter(p => !board || p.board === board);
   function draw() {
     const boards = [...new Set(list.map(p => p.board).filter(Boolean))]; if (board && !boards.includes(board)) board = '';
-    $('#boards').replaceChildren(...(boards.length ? ['', ...boards] : []).map(b => { const x = el('button', b === board ? 'on' : '', b || '全部'); x.onclick = () => { board = b; sig = ''; draw(); }; return x; }));
+    veilAll(); $('#boards').replaceChildren(...(boards.length ? ['', ...boards] : []).map(b => { const x = el('button', b === board ? 'on' : '', b || '全部'); x.onclick = () => { board = b; sig = ''; draw(); }; return x; }));
     // 正在待办里打字时先不重画
     if (big && !list.some(p => p.id === big)) big = null; view.classList.toggle('big', !!big);
     const now = JSON.stringify([big, shown(), Math.floor(Date.now() / 60000)]); if (now === sig || (sig && grid.contains(document.activeElement) && document.activeElement.value)) return; sig = now;
@@ -239,7 +250,7 @@
     to.onchange = paint; area.oninput = paint; to.setAttribute('aria-label', '换算成哪种货币'); w.append(to, box); paint(); return w;
   }
   const edit = guard(async p => {
-    const F = FORMS[p.type], box = $('#pfbody'); $('#ptypes').hidden = true; $('#pform').hidden = false; $('#pfmsg').textContent = ''; box.replaceChildren();
+    const F = FORMS[p.type], box = $('#pfbody'); $('#ptypes').hidden = true; $('#pform').hidden = false; $('#pfmsg').textContent = ''; box.replaceChildren(); $('#pfyes').disabled = true; $('#pform').onsubmit = e => e.preventDefault();      // 选项取回来之前不能提交，免得提交成上一个表单
     $('#pft').textContent = p.id ? '编辑面板' : '添加面板'; $('#pfnote').textContent = F.note; $('#pftitle').value = p.title; $('#pfboard').value = p.board || ''; $('#pfevery').value = p.every; if (!$('#pfevery').value) $('#pfevery').value = 60; $('#pfeveryl').hidden = !F.every; $('#pfw').value = p.width; $('#pfh .custom')?.remove(); if (+p.height) { const o = el('option', 'custom', `自定义（${p.height} 像素）`); o.value = p.height; $('#pfh').append(o); } $('#pfh').value = p.height;
     $('#pfboards').replaceChildren(...new Set(list.map(x => x.board).filter(Boolean)).values().map(b => { const o = el('option'); o.value = b; return o; }));
     for (const [k, name, kind] of F.fields || []) {
@@ -250,7 +261,7 @@
       else i.value = p.config[k] ?? (k === 'limit' ? 20 : '');
       i.dataset.k = k; if (kind === 'market') { i.rows = 6; i.spellcheck = false; box.append(marketPicker(i)); } l.append(i); box.append(l);
     }
-    $('#pfno').onclick = () => p.id ? dlg.close() : choose(); if (!dlg.open) dlg.showModal(); $('#pftitle').focus();
+    $('#pfno').onclick = () => p.id ? dlg.close() : choose(); if (!dlg.open) dlg.showModal(); $('#pftitle').focus(); $('#pfyes').disabled = false;
     $('#pform').onsubmit = async e => {
       e.preventDefault(); const config = Object.fromEntries([...box.querySelectorAll('[data-k]')].map(i => [i.dataset.k, i.read ? i.read() : i.type === 'number' ? +i.value || 20 : i.value.trim()])), v = { type: p.type, title: $('#pftitle').value.trim(), board: $('#pfboard').value.trim(), config, every: +$('#pfevery').value, width: +$('#pfw').value, height: $('#pfh').value };
       const y = $('#pfyes'); y.disabled = true; $('#pfmsg').className = 'msg'; $('#pfmsg').textContent = '正在取数…';

@@ -16,11 +16,38 @@ const notices = require('./notify.js')({
 });
 let quitting = false, relaunch = false, log = '';
 
+// ---- 日志：~/.pda/logs/desktop.log，设置里可以看 ----
+const logFile = path.join(process.env.PDA_HOME || path.join(app.getPath('home'), '.pda'), 'logs/desktop.log');
+function note(level, text) {
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    try { if (fs.statSync(logFile).size > 2e6) fs.renameSync(logFile, logFile + '.1'); } catch {}
+    const d = new Date(), t = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
+    fs.appendFileSync(logFile, `${t} ${level} ${String(text).replace(/([?&]token=)[^&\s"']+/g, '$1•••')}\n`);
+  } catch {}
+}
+process.on('uncaughtException', e => { note('ERROR', e.stack || e); console.error(e); });
+process.on('unhandledRejection', e => { note('ERROR', e?.stack || e); console.error(e); });
+let beat = Date.now(); setInterval(() => { const gap = Date.now() - beat - 1000; beat = Date.now(); if (gap > 3000 && gap < 600000) note('WARNING', `外壳卡住了 ${Math.round(gap / 1000)} 秒（电脑睡眠也会这样）`); }, 1000).unref?.();
+
+// 重开整个应用。macOS 按应用放行局域网和麦克风，app.relaunch() 拉起来的进程可能不被认成同一个应用，
+// 结果连不上局域网里的模型。所以等自己退干净后，用 open 走系统正常的打开流程，和点 Dock 一样
+const WAIT_OPEN = 'n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; exec "$3" "$2"';
+function reopen() {
+  // PDA.app 开着的时候可能被挪到别的文件夹，找现在的位置
+  const here = path.resolve(process.execPath, '../../..'), bundle = [here, '/Applications/PDA.app', path.join(app.getPath('home'), 'Applications/PDA.app')].find(p => fs.existsSync(p)) || here;
+  note('INFO', '重开应用：' + bundle);
+  if (process.platform === 'darwin' && path.basename(here) === 'PDA.app') spawn('/bin/sh', ['-c', WAIT_OPEN, 'pda', String(process.pid), bundle, '/usr/bin/open'], { detached: true, stdio: 'ignore', cwd: '/' }).unref();
+  else app.relaunch();      // 从 start.command 启动的
+  app.exit();
+}
+
 app.setName('PDA');
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', show);
   app.whenReady().then(async () => {
+    note('INFO', `启动，Electron ${process.versions.electron}，${process.execPath}`);
     env = { ...process.env, PATH: await loginPath() };
     if (!fs.existsSync(python)) return failed('还没安装依赖。请在终端里进入仓库运行一次：zsh start.command');
     // 网页权限：只有自己的界面能用麦克风（不含摄像头）和剪贴板，其余一律不给
@@ -32,6 +59,7 @@ else {
       if ((d.mediaTypes || []).some(t => t !== 'audio')) return ok(false);
       ok(process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone').catch(() => false));
     });
+    try { app.dock?.setIcon(path.join(root, 'assets/logo/pda-icon-1024.png')); } catch (e) { console.error(e); }      // 换 logo 后，运行时就能看到新图标，不必重新生成 PDA.app
     watch();
     enqueue(async () => { if (await installDeps()) start(); });
   });
@@ -73,8 +101,9 @@ function start() {
     if (engine !== e) return;
     engine = null;
     if (quitting) return;
+    note(code === RESTART ? 'INFO' : 'ERROR', code === RESTART ? '引擎按要求重启' : `引擎意外退出（${code}）\n${log}`);
     if (code !== RESTART) return failed(log || `引擎意外退出（${code}）`);
-    if (relaunch) { quitting = true; app.relaunch(); app.exit(); } else start();
+    if (relaunch) { quitting = true; reopen(); } else start();
   }
 }
 
@@ -85,6 +114,8 @@ function window_() {
   // 应用窗口只显示自己的界面；外部链接一律交给系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, u) => { if (new URL(u).origin !== origin) e.preventDefault(); });
+  win.webContents.on('console-message', e => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) note('ERROR', `界面：${e.message}（${path.basename(String(e.sourceId || '').split('?')[0])}:${e.lineNumber}）`); });
+  win.webContents.on('render-process-gone', (_, d) => note('ERROR', '界面进程退出：' + d.reason)); win.on('unresponsive', () => note('WARNING', '界面没有响应')); win.on('responsive', () => note('INFO', '界面恢复响应'));
   win.on('focus', () => notices.close(hash()));      // 已经看到了，收起通知
   // 关窗口只是隐藏，定时任务继续跑；⌘Q 才真正退出
   win.on('close', e => { if (process.platform === 'darwin' && !quitting) { e.preventDefault(); win.hide(); } });
@@ -106,6 +137,7 @@ let warned = false;
 const tell = text => win?.webContents.send('status', text);
 function trouble(title, detail) {
   if (!engine) return failed(`${title}\n\n${detail}`);
+  note('WARNING', `${title}\n${detail}`);
   if (warned) return;                   // 已经有一个提示开着，不重复弹
   warned = true;
   dialog.showMessageBox(win, { type: 'warning', message: title, detail: `先继续用旧版，改好保存后会再试。\n\n${detail}` }).finally(() => { warned = false; });
@@ -133,6 +165,7 @@ async function changed() {
   const next = snapshot(), files = [...new Set([...snap.keys(), ...next.keys()])].filter(f => snap.get(f) !== next.get(f));
   snap = next;
   if (!files.length) return;
+  note('INFO', '代码有改动：' + files.slice(0, 8).join('、') + (files.length > 8 ? ` 等 ${files.length} 个` : ''));
   const has = re => files.some(f => re.test(f));
   const shellChanged = has(/^desktop\//), pyChanged = has(/\.(py|yaml)$|^requirements/);
   if (!shellChanged && !pyChanged && engine) { win?.webContents.reloadIgnoringCache(); return; }
@@ -151,13 +184,15 @@ async function changed() {
   const r = await run(python, ['-c', 'import pda.server'], 90000);
   if (r.err) return trouble('新代码有错，没有重启', r.text);
   if (engine) { tell('代码有更新，空闲时自动重启'); engine.stdin.write('restart\n'); }
-  else if (relaunch) { quitting = true; app.relaunch(); app.exit(); }
+  else if (relaunch) { quitting = true; reopen(); }
   else start();
 }
 
 ipcMain.handle('pick-folder', async (e, current) => {
   if (!fromUI(e)) return null;
-  const r = await dialog.showOpenDialog(win, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
+  if (process.platform === 'darwin' && !fs.existsSync(process.execPath)) { note('WARNING', 'PDA.app 在运行时被挪走了：' + process.execPath); throw new Error('PDA.app 刚被挪动或重新生成过，请按 ⌘Q 退出再打开'); }
+  const t = Date.now(), r = await dialog.showOpenDialog(win, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
+  note('INFO', `系统的选文件夹窗口：${r.canceled ? '取消' : '选好了'}，${Math.round((Date.now() - t) / 1000)} 秒`);
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('reveal', (e, p) => { if (fromUI(e) && path.isAbsolute(String(p)) && fs.existsSync(p)) shell.showItemInFolder(p); });

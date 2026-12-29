@@ -29,7 +29,7 @@ def apply_proxy(urls):
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = ",".join(dict.fromkeys(skip))
 
 
-PERMISSION = "macOS 很可能没有允许 PDA 访问本地网络。打开「系统设置 → 隐私与安全性 → 本地网络」，打开 PDA（可能显示为 Electron 或 Python），再退出 PDA 重新打开"
+PERMISSION = "macOS 很可能没有允许 PDA 访问本地网络。打开「系统设置 → 隐私与安全性 → 本地网络」，打开 PDA（可能显示为 Electron 或 Python），再按 ⌘Q 退出 PDA 重新打开。如果开关本来就是开着的，直接退出重开就行"
 
 
 async def diagnose(url: str, error: Exception) -> str:

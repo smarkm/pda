@@ -20,7 +20,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import abilities, config, discover, net, panels, schedule, tools, voice
+from . import abilities, config, discover, hub, net, panels, schedule, tools, voice
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -87,6 +87,7 @@ class Run:
     def __init__(self, session):
         self.session, self.task, self.pending = session, None, {}
         self.started, self.steps = time.time(), 0
+        self.skill_note = ""
         self.seq, self.answer, self.marked, self.voice = None, "", False, False            # 用户那条消息的编号；最后的回答，给通知用
         self.roots = tools.Roots(session["workspace"], session["folders"])
 
@@ -107,6 +108,7 @@ class Engine:
         self.refreshing: set[str] = set()
         self.redoing: set[str] = set()
         self.voice = voice.Voice(self.store)
+        self.hub = hub.Hub(self.store)
         self.notify = None                     # 桌面外壳启动时设置：函数，参数是要弹的通知
 
     # ---- 推送 ----
@@ -229,7 +231,10 @@ class Engine:
                 folder, bad = config.HOME / "skills", []
                 names = [n for n in list_skills_in_dir(folder, on_error=lambda n, e: bad.append(n)) if "skill:" + n not in off]
                 if names:
-                    out.append(SkillToolset(skills=[load_skill_from_dir(folder / n) for n in names]))
+                    # 脚本不走 ADK 自己的执行工具，统一用 run_command，这样有沙箱、会先问用户
+                    out.append(SkillToolset(skills=[load_skill_from_dir(folder / n) for n in names], tool_filter=lambda t, _=None: t.name != "run_skill_script"))
+                    run.roots.lend(folder / n for n in names)
+                    run.skill_note = f"\n\n技能都放在 {folder}/<技能名>/ 里，只读。SKILL.md 提到的其他文件，用 read_file 按「技能文件夹 + 相对路径」去读；要运行里面的脚本，用 run_command，结果写到当前文件夹。"
                 if bad:
                     self.emit(sid, {"type": "notice", "text": "这些技能格式不对，已跳过：" + "、".join(bad)})
             elif g not in off:
@@ -274,13 +279,20 @@ class Engine:
         granted = self.allowed.get(sid, ())
         if scope and (scope in granted or scope.split(":")[0] + ":*" in granted):
             return None
+        public = name == "fetch_url" and not net.is_lan(urlparse(args.get("url", "")).hostname or "localhost")
+        if public and "web:public" in granted:              # 只管外面的网站；本机和局域网地址（路由器、NAS 之类）照旧问
+            return None
         try:
             detail = tools.preview(run.roots, name, args)
         except (ValueError, KeyError, OSError) as e:
             return {"error": str(e)}
+        if name == "fetch_url":
+            host = (urlparse(args.get("url", "")).hostname or "").lower()
+            seen = (x.get("text") if x["type"] == "user" else x.get("result") for x in self.store.events(sid) if x["type"] in ("user", "tool_done") and x.get("ok", True))
+            detail["guess"] = not any(host in (t or "").lower() for t in seen)      # 没在你的话、搜索结果或看过的网页里出现过
         id, fut = uuid.uuid4().hex, asyncio.get_running_loop().create_future()
         run.pending[id] = fut
-        self.emit(sid, {"type": "approval", "id": id, "tool": name, "detail": detail, "session_label": label})
+        self.emit(sid, {"type": "approval", "id": id, "tool": name, "detail": detail, "session_label": label, "all_label": "本对话打开网页都不问" if public else ""})
         self.emit_state(sid)
         what = detail.get("command") or detail.get("path") or args.get("url") or args.get("path") or ""
         self.tell(run, "wait", {"run_command": "执行命令 ", "write_file": "写文件 ", "edit_file": "改文件 ", "fetch_url": "打开网页 ", "read_file": "读取文件 "}.get(name, f"使用 {name} ") + str(what))
@@ -298,6 +310,8 @@ class Engine:
             return None
         if choice == "session" and scope:
             self.allowed.setdefault(sid, set()).add(scope)
+        if choice == "all" and public:
+            self.allowed.setdefault(sid, set()).add("web:public")
         return None
 
     def emit_state(self, sid):
@@ -382,11 +396,12 @@ class Engine:
         except asyncio.CancelledError:
             status = "stopped"
         except Exception as e:
-            log.exception("run failed")
+            log.exception("对话 %s 出错", sid[:8])
             run.answer = "出错了：" + friendly(e)
             self.emit(sid, {"type": "error", "text": friendly(e)})
         finally:
             self.runs.pop(sid, None)
+            log.info("对话 %s 结束：%s，%.0f 秒，%d 步，模型 %s%s", sid[:8], {"ok": "正常", "stopped": "已停止", "error": "出错"}[status], time.time() - run.started, run.steps, run.session["model"], "，定时任务" if run.session["task"] else "")
             if status != "stopped":
                 self.tell(run, "done", run.answer or "做完了")
             self.emit(sid, {"type": "done", "status": status, "secs": round(time.time() - run.started), "steps": run.steps})
@@ -408,6 +423,8 @@ class Engine:
         async def after_tool(tool, args, tool_context, tool_response):
             r = tool_response
             bad = isinstance(r, dict) and bool(r.get("error") or r.get("isError") or r.get("exit_code"))
+            if bad:
+                log.warning("工具 %s 没成功：%s", tool.name, " ".join(str(r.get("error") or f"退出码 {r.get('exit_code')}").split())[:300])
             self.emit(sid, {"type": "tool_done", "id": tool_context.function_call_id, "ok": not bad, "result": tools.clip(show(r), 6000)})
 
         async def tool_error(tool, args, tool_context, error):
@@ -419,9 +436,11 @@ class Engine:
         project = run.session["project"] and self.store.row("projects", run.session["project"])
         if project and project["instruction"]:
             prompt += f"\n\n这个对话属于项目「{project['name']}」，用户给项目写的说明：\n{project['instruction']}"
+        if cfg.search.provider == "none":
+            prompt += "\n\n现在没有联网搜索。要查网上的信息又不知道确切网址时，直接告诉用户：可以在「设置 → 配置文件」的 search 里设置搜索服务。不要猜网址。"
         if run.voice:
             prompt += "\n\n用户正在用语音跟你聊天，你的回答会被念出来：像说话一样回答，先说结论，一般两三句；不用标题、列表、表格、代码和表情。内容长时只说重点，再问要不要细说。用户的话来自语音识别，可能有同音错字，按意思理解。"
-        agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: prompt,   # 用函数，避免花括号被当成变量
+        agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: prompt + run.skill_note,   # 用函数，避免花括号被当成变量
                          tools=await self.build_tools(run, a, m.context), before_tool_callback=before_tool,
                          after_tool_callback=after_tool, on_tool_error_callback=tool_error)
         size = {}
@@ -589,6 +608,8 @@ class Engine:
             self.store.update("panels", p["id"], data=data, updated=time.time(), error=None)
         except Exception as e:
             # 保留上次的数据，只标出这次没更新成功
+            if not p["error"]:                 # 一直失败的只记第一次
+                log.warning("面板「%s」没更新成功：%s", p["title"], panels.explain(e))
             self.store.update("panels", p["id"], updated=time.time(), error=panels.explain(e))
         finally:
             self.refreshing.discard(p["id"])

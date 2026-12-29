@@ -1,4 +1,4 @@
-import argparse, json, logging, secrets, socket, sys, threading, time, webbrowser
+import argparse, json, secrets, socket, sys, threading, time, webbrowser
 
 import uvicorn
 
@@ -9,7 +9,8 @@ def main():
     ap.add_argument("--open", action="store_true", help="用浏览器打开")
     ap.add_argument("--child", action="store_true", help="由桌面外壳启动：标准输入关闭时退出")
     a = ap.parse_args()
-    logging.basicConfig(level=logging.WARNING)
+    from . import logs
+    logs.setup()
     from .server import create_app
     token = secrets.token_urlsafe(24)
     sock = socket.socket()
@@ -20,7 +21,7 @@ def main():
         sock.bind(("127.0.0.1", 0))      # 重启时原端口被占就换一个
     url = f"http://127.0.0.1:{sock.getsockname()[1]}/?token={token}"
     app, restart = create_app(token), threading.Event()
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", log_config=None, timeout_graceful_shutdown=1))
     if a.child:
         app.state.notify = lambda n: print("NOTIFY " + json.dumps(n, ensure_ascii=False), flush=True)      # 由桌面外壳弹
         def watch():

@@ -18,13 +18,16 @@ BASIC = [
 APP = [
     ("项目", "把对话、文件夹和项目说明放在一起", "左侧「项目」旁的 ＋"),
     ("定时任务", "每天、每周或隔几小时自动跑一次，结果是一个新对话", "左侧「定时任务」"),
-    ("看板", "待办、资讯、行情、算力、网站访问，也能放定时任务的结果", "左侧「看板」"),
+    ("看板", "待办、资讯、行情、算力、网站访问，也能放定时任务的结果。眼睛图标可以把内容磨砂，方便截图和共享屏幕", "左侧「看板」，⌘⇧B 全部磨砂"),
     ("文件面板", "浏览、搜索、预览文件，查看和撤销改动", "⌘⇧E"),
+    ("查找", "在当前对话里查找，折叠的步骤里也能搜到", "⌘F，⌘G 下一个"),
     ("引用文件", "把文件带进消息里", "输入框打 @"),
     ("重试和编辑", "换个模型重新答，或改一下问题从那里重来；模型会忘掉后面的内容", "鼠标停在你的消息上"),
     ("语音", "听写：说的话变成文字；语音聊天：说完自动答，念出来。识别在本机", "输入框下的麦克风和声波，⌘⇧M"),
+    ("技能仓库", "添加 GitHub 仓库或本机文件夹，搜索、看内容、安装技能", "设置 → 能力 → 技能"),
+    ("日志", "看出了什么问题，可以只看警告和错误、搜索、复制", "设置 → 日志"),
     ("系统通知", "做完或等你确认时提醒，点一下回到那个对话", "设置 → 通知"),
-    ("终端", "你自己用的终端，助手碰不到", "⌃`"),
+    ("终端", "你自己用的终端，助手碰不到。把标签拖到边上可以左右、上下分屏", "⌃`，分屏 ⌘D / ⇧⌘D"),
     ("文件夹和工具", "给单个对话加文件夹、开关工具", "输入框左下的 ＋"),
     ("切换模型", "对话中途也能换；连不上的会变灰", "输入框下的模型菜单"),
 ]
@@ -51,7 +54,7 @@ def listing(c: config.Config, off=()) -> dict:
             what = ("只能改当前文件夹、你加的可写文件夹和临时目录" if boxed else "没有写入限制") + ("，不能联网" if boxed and not c.shell.network else "") + f"。最长 {c.shell.timeout} 秒"
         if name == "搜索网络":
             p = c.search.provider
-            what = "" if p == "none" else f"用 {p}"
+            what = "" if p == "none" else f"用 {tools.ENGINES[p]}"
             if p == "none":
                 broken = "还没设置搜索服务。在配置文件的 search 里选 tavily、brave 或 searxng"
             elif p != "searxng" and not config.get_key(p):
@@ -71,7 +74,7 @@ def listing(c: config.Config, off=()) -> dict:
     custom = [row("tool:" + f.__name__, "custom", f.__name__, [f.__name__], (inspect.getdoc(f) or "没有说明").split("\n")[0]) for f in fns]
     return {"groups": [
         {"id": "basic", "name": "基础", "items": basic},
-        {"id": "skills", "name": "技能", "items": skills, "folder": str(config.HOME / "skills"), "empty": "还没有技能。每个技能是一个文件夹，里面放 SKILL.md", "error": "格式不对、没加载：" + "、".join(bad) if bad else ""},
+        {"id": "skills", "name": "技能", "items": skills, "folder": str(config.HOME / "skills"), "empty": "还没有技能。从下面的仓库里装，或者自己写：每个技能是一个文件夹，里面放 SKILL.md", "error": "格式不对、没加载：" + "、".join(bad) if bad else ""},
         {"id": "mcp", "name": "工具服务", "items": mcp, "empty": "还没有。在配置文件的 mcp 里添加"},
         {"id": "custom", "name": "自己写的", "items": custom, "folder": str(config.HOME / "tools"), "empty": "还没有。把 Python 文件放进去，里面的函数就是工具", "error": "没加载成功：" + "；".join(errors) if errors else ""},
     ], "app": [{"name": n, "what": w, "where": k} for n, w, k in APP]}

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
@@ -20,8 +20,8 @@
     <button id="showpanel" class="ghost" aria-label="打开或收起右侧面板" title="文件和改动（⌘⇧E）"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2.5"/><path d="M11 3v12"/></svg></button>
   </header>
   <div class="body">
-    <section id="dash" aria-label="看板" hidden><div class="dtop"><div id="boards"></div><span class="sp"></span><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div><div id="grid"></div></section>
-    <div class="col"><section id="chat"><div id="log" aria-live="polite"></div></section>
+    <section id="dash" aria-label="看板" hidden><div class="dtop"><div id="boards"></div><span class="sp"></span><button id="panelfrost" class="ghost" hidden></button><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div><div id="grid"></div></section>
+    <div class="col"><div id="find" role="search" hidden><input id="findq" type="text" placeholder="在对话里查找" aria-label="在对话里查找" spellcheck="false"><span id="findn" role="status"></span><button class="ghost" id="findprev" aria-label="上一个" title="上一个（⇧ 回车）">↑</button><button class="ghost" id="findnext" aria-label="下一个" title="下一个（回车）">↓</button><button class="ghost" id="findclose" aria-label="关闭查找" title="关闭（Esc）">✕</button></div><section id="chat"><div id="log" aria-live="polite"></div></section>
   <footer><div id="vbar" role="status" hidden><span class="orb"></span><span id="vtext"></span><button id="vcut" title="空格">打断</button><button id="vend">结束</button></div><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
     <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
     <div id="chips"></div>
@@ -38,25 +38,26 @@
   </div>
   <section id="term" aria-label="终端" hidden>
     <div id="tgrip"></div>
-    <div class="tbar"><div id="ttabs"></div><button id="tnew" class="ghost" aria-label="新终端" title="在当前文件夹打开新终端">＋</button><span class="sp"></span><button id="thide" class="ghost" aria-label="收起终端" title="收起，里面的程序继续跑">⌄</button></div>
-    <div id="tviews"></div>
+    <div id="tviews"></div><button id="thide" class="ghost" aria-label="收起终端" title="收起，里面的程序继续跑">⌄</button>
   </section>
 </main>
 <dialog id="dlg" aria-label="设置">
-  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button></nav>
+  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button><button data-page="logs">日志</button></nav>
   <div id="setmain"><header><div><h2 id="settitle"></h2><p class="note" id="setnote"></p></div><button class="ghost" id="dclose" aria-label="关闭">✕</button></header>
-    <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div></section>
+    <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div><div id="abhub" hidden></div></section>
     <section data-page="models" hidden><div id="sources"></div></section>
     <section data-page="keys" hidden><div id="keys"></div></section>
     <section data-page="app" hidden><div id="ablist"></div></section>
     <section data-page="voice" hidden><div id="vset"></div></section>
     <section data-page="notify" hidden><div id="ntlist"></div><div class="line"><button id="nttest">试一下</button><span id="ntmsg" class="msg"></span></div></section>
+    <section data-page="logs" hidden><div class="abbar"><div id="lgtabs" role="tablist" aria-label="日志来源"></div><label class="lgbad"><input type="checkbox" id="lgbad"> 只看问题</label><input id="lgq" class="filter" type="search" placeholder="搜索" aria-label="搜索日志"></div><pre id="lgout" tabindex="0"></pre><div class="row"><span id="lgn" class="note"></span><span class="sp"></span><button id="lgcopy">复制</button><button id="lgdir">在访达中显示</button></div></section>
     <section data-page="config" hidden><textarea id="cfg" spellcheck="false" aria-label="配置文件"></textarea>
       <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div></section>
   </div>
 </dialog>
 <div id="addpop" popover></div><div id="menupop" popover></div>
 <dialog id="redo" class="small" aria-labelledby="redot"><h3 id="redot"></h3><p class="note" id="redon"></p><div class="row end wrap"><button id="redono">取消</button><button id="redogo"></button><button id="redoundo" class="pri">撤销改动，重新来</button></div></dialog>
+<dialog id="skilldlg" aria-labelledby="skillt"><header><div><h2 id="skillt"></h2><p class="note" id="skilln"></p></div><button class="ghost" id="skillx" aria-label="关闭">✕</button></header><p id="skillw"></p><div id="skillb" tabindex="0"></div><div class="row" id="skillf"></div></dialog>
 <dialog id="ask1" class="small"><form><h3 id="ask1t"></h3><input id="ask1v" class="field" maxlength="80" aria-labelledby="ask1t"><div class="row end"><button type="button" id="ask1no">取消</button><button class="pri">确定</button></div></form></dialog>
 <dialog id="projdlg" class="form"><h2 id="projt"></h2>
   <label>名字<input id="pname" class="field" maxlength="80"></label>
@@ -90,6 +91,6 @@
       <p class="note">没勾的会停下来等你确认。勾了「打开网页」后，网页里的恶意内容可能误导助手，所以别和「执行命令」一起勾，除非你信任这些来源。</p></div>
     <div class="row end"><span id="smsg" class="msg"></span><span class="sp"></span><button id="sno">取消</button><button id="syes" class="pri">保存</button></div></div>
 </dialog>
-<dialog id="pick"><h3 id="pickt"></h3><p class="note">填完整路径。助手只能读写这个文件夹。</p><input id="pickv" aria-label="文件夹路径"><div class="row"><span id="pickmsg" class="msg"></span><span class="sp"></span><button id="pickno">取消</button><button id="pickok" class="pri">确定</button></div></dialog>
+<dialog id="pick" aria-labelledby="pickt"><h3 id="pickt"></h3><form><input id="pickv" class="field" aria-label="文件夹路径" title="可以直接填路径，按回车打开" spellcheck="false"></form><div id="pickquick" aria-label="常用"></div><div id="picklist"></div><p id="pickmsg" class="msg" role="status"></p><div class="row"><button id="picknew" class="ghost">新建文件夹</button><button id="picksys" class="ghost">用访达选…</button><span class="sp"></span><button id="pickno">取消</button><button id="pickok" class="pri">选这个文件夹</button></div></dialog>
 <div id="toast" role="status"></div>
 </body></html>

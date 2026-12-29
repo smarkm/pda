@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import abilities, config, discover, files, panels, tools
+from . import abilities, config, discover, files, logs, panels, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -27,6 +27,25 @@ class Notify(BaseModel):
     wait: bool
     done: bool
     schedule: bool
+
+
+class HubRepo(BaseModel):
+    url: str = Field(max_length=500)
+
+
+class HubPick(BaseModel):
+    repo: str
+    path: str
+    force: bool = False
+
+
+class Hide(BaseModel):
+    hidden: bool
+
+
+class NewDir(BaseModel):
+    path: str
+    name: str = Field(min_length=1, max_length=120)
 
 
 class Ability(BaseModel):
@@ -109,6 +128,11 @@ class Layout(BaseModel):
     height: str = Field(pattern=r"^(s|m|l|auto|[1-9]\d{2,3})$")
 
 
+class Frost(BaseModel):
+    on: bool
+    id: Optional[str] = None      # 不填就是全部面板
+
+
 class Color(BaseModel):
     color: str = Field(pattern=r"^([a-z]{0,10}|#[0-9a-f]{6})$")      # 预设名、自选颜色，或空 = 默认
 
@@ -143,7 +167,7 @@ class VoiceSet(BaseModel):
 
 
 class Decision(BaseModel):
-    choice: Literal["once", "session", "scratch", "deny"]
+    choice: Literal["once", "session", "all", "scratch", "deny"]
     reason: str = ""
 
 
@@ -251,7 +275,7 @@ def create_app(token: str) -> FastAPI:
         return {"config_error": e().cfg_error, "models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
                 "assistants": [{"id": a.id, "name": a.name, "model": a.model, "tools": a.tools} for a in c.assistants],
                 "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": last_workspace(),
-                "home": str(config.HOME), "keys": {k: bool(config.get_key(k)) for k in all_keys()},
+                "home": str(config.HOME), "user_home": str(Path.home()), "keys": {k: bool(config.get_key(k)) for k in all_keys()},
                 "mcp": list(c.mcp),
                 "tools": [{"id": k, "name": v} for k, v in TOOL_NAMES.items()] + [{"id": "mcp:" + n, "name": n} for n in c.mcp]}
 
@@ -263,6 +287,17 @@ def create_app(token: str) -> FastAPI:
     def ability_switch(b: Ability):
         e().switch(b.id, b.on)
         return {"ok": True}
+
+    @app.post("/api/search/test")
+    async def search_test():
+        c = e().cfg.search
+        if c.provider == "none":
+            raise HTTPException(409, "还没设置搜索服务")
+        try:
+            r = (await tools.search(c, "Kuala Lumpur"))["results"]
+        except ValueError as x:
+            raise HTTPException(502, str(x).split("。先把这个原因")[0])
+        return {"text": f"能用，搜到 {len(r)} 条，第一条：{r[0]['title']}" if r else "连上了，但没有搜到内容"}
 
     @app.get("/api/unreachable")
     async def unreachable():
@@ -343,6 +378,13 @@ def create_app(token: str) -> FastAPI:
         e().store.update("panels", id, width=b.width, height=b.height)
         return {"ok": True}
 
+    @app.put("/api/panel-frost")
+    def frost(b: Frost):
+        if b.id:
+            one_panel(b.id)
+        e().store.q("UPDATE panels SET frost=? WHERE id=? OR ? IS NULL", int(b.on), b.id, b.id)
+        return {"ok": True}
+
     @app.put("/api/panels/{id}/color")
     def color(id: str, b: Color):
         one_panel(id)
@@ -396,6 +438,12 @@ def create_app(token: str) -> FastAPI:
     def edit_project(pid: str, b: Project):
         project_id(pid)
         return e().store.update("projects", pid, **project_values(b))
+
+    @app.put("/api/projects/{pid}/hidden")
+    def hide_project(pid: str, b: Hide):
+        project_id(pid)
+        e().store.update("projects", pid, hidden=int(b.hidden))      # 只是不在侧栏显示，对话和定时任务照旧
+        return {"ok": True}
 
     @app.delete("/api/projects/{pid}")
     def delete_project(pid: str):
@@ -528,6 +576,96 @@ def create_app(token: str) -> FastAPI:
             return await asyncio.to_thread(e().voice.feed, id, bytes(data), what == "end")
         except KeyError:
             raise HTTPException(404, "语音已经断开，请重新打开")
+
+    # ---- 技能仓库 ----
+    @app.get("/api/hub")
+    def hub_list():
+        return e().hub.listing()
+
+    @app.post("/api/hub/repos")
+    async def hub_add(b: HubRepo):
+        try:
+            return {"id": e().hub.add(b.url)}
+        except ValueError as x:
+            raise HTTPException(400, str(x))
+
+    @app.post("/api/hub/refresh")
+    async def hub_refresh(id: str):
+        try:
+            e().hub.fetch(id)
+        except KeyError:
+            raise HTTPException(404, "没有这个仓库")
+        return {"ok": True}
+
+    @app.delete("/api/hub/repos")
+    async def hub_remove(id: str):
+        e().hub.remove(id)
+        return {"ok": True}
+
+    @app.get("/api/hub/skill")
+    def hub_view(repo: str, path: str):
+        try:
+            return e().hub.view(repo, path)
+        except (KeyError, OSError):
+            raise HTTPException(404, "找不到了，更新一下仓库再试")
+        except ValueError as x:
+            raise HTTPException(400, str(x))
+
+    @app.post("/api/hub/install")
+    async def hub_install(b: HubPick):
+        try:
+            return {"name": await e().hub.install(b.repo, b.path, b.force)}
+        except FileExistsError as x:
+            raise HTTPException(409, str(x))
+        except KeyError:
+            raise HTTPException(404, "找不到了，更新一下仓库再试")
+        except (ValueError, OSError) as x:
+            raise HTTPException(400, str(x))
+
+    @app.delete("/api/skills/{name}")
+    async def skill_remove(name: str):
+        try:
+            return {"path": await e().hub.uninstall(name)}
+        except KeyError:
+            raise HTTPException(404, "没有这个技能")
+
+    # ---- 日志 ----
+    @app.get("/api/logs/{name}")
+    def log_text(name: Literal["engine", "desktop"]):
+        return {"text": logs.tail(name), "folder": str(logs.DIR)}
+
+    # ---- 选文件夹：只列文件夹名字 ----
+    def folder(p: str) -> Path:
+        d = Path(p.strip() or "~").expanduser()
+        if not d.is_absolute():
+            raise HTTPException(400, "请填完整路径，以 / 或 ~ 开头")
+        if not d.is_dir():
+            raise HTTPException(404, "没有这个文件夹")
+        return d
+
+    @app.get("/api/dirs")
+    def dirs(path: str = ""):
+        d = folder(path)
+        try:
+            names = sorted((x.name for x in d.iterdir() if not x.name.startswith(".") and x.is_dir() and x.suffix != ".app"), key=str.lower)
+        except PermissionError:
+            raise HTTPException(403, "macOS 没有允许 PDA 看这个文件夹。到「系统设置 → 隐私与安全性 → 文件与文件夹」里打开")
+        used = [r["workspace"] for r in e().store.rows("projects")] + [r["workspace"] for r in e().store.q("SELECT workspace, max(updated) u FROM sessions GROUP BY workspace ORDER BY u DESC LIMIT 12")]
+        return {"path": str(d), "parent": str(d.parent) if d.parent != d else None, "dirs": names[:2000], "home": str(Path.home()), "recent": [p for p in dict.fromkeys(used) if Path(p).is_dir()][:6]}
+
+    @app.post("/api/dirs")
+    def new_dir(b: NewDir):
+        name = b.name.strip()
+        if "/" in name or name in ("", ".", ".."):
+            raise HTTPException(400, "名字里不能有 /")
+        d = folder(b.path) / name
+        try:
+            d.mkdir()
+        except FileExistsError:
+            raise HTTPException(409, "已经有同名的了")
+        except OSError as x:
+            raise HTTPException(400, f"没建成：{x.strerror}")
+        return {"path": str(d)}
 
     @app.get("/api/notify")
     def notify():

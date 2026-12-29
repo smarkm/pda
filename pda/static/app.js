@@ -8,13 +8,15 @@ let toolEls = {}, askEls = {}, chgEls = {}, chgCount = 0;
 async function api(method, path, body) {
   const r = await fetch('/api' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : '请求失败');
+  if (!r.ok) throw Object.assign(new Error(typeof d.detail === 'string' ? d.detail : '请求失败'), { status: r.status });
   return d;
 }
 let tt; const toast = m => { $('#toast').textContent = m; $('#toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('#toast').classList.remove('on'), 4000); };
 window.toast = toast; window.currentFolder = () => cur?.workspace || draftWs;      // 给终端面板用
 const guard = f => async (...a) => { try { return await f(...a); } catch (e) { toast(e.message); } };
 
+// 显示用：家目录写成 ~，真正的路径不变
+const tilde = p => { const h = info?.user_home; return h && h !== '/' && (p === h || p.startsWith(h + '/')) ? '~' + p.slice(h.length) : p; };
 const md = t => DOMPurify.sanitize(marked.parse(t), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] });
 document.addEventListener('click', e => { const a = e.target.closest('.ai a'); if (a) { e.preventDefault(); if (/^https?:/i.test(a.href) && a.origin !== location.origin) window.open(a.href, '_blank', 'noopener'); } });
 
@@ -120,16 +122,20 @@ const handlers = {
     d.doing = NAMES[e.name] ? `正在${NAMES[e.name]}${e.name === 'run_command' ? '命令' : what ? ' ' + what.slice(0, 60) : ''}…` : `正在用 ${e.name}…`;
     if (run) { run.steps++; busy(d.doing); }
   },
-  tool_done(e) { const d = toolEls[e.id]; if (!d) return; d.classList.remove('going'); d.classList.add('ok'); if (!e.ok) d.classList.replace('ok', 'bad'); d.append(el('pre', 'out', e.result || '（没有输出）')); summarize(d.group); add(); if (run && !logEl.querySelector('.tool.going')) busy('正在想下一步…'); },
+  tool_done(e) { const d = toolEls[e.id]; if (!d) return; d.classList.remove('going'); d.classList.add('ok'); if (!e.ok) d.classList.replace('ok', 'bad'); d.append(el('pre', 'out', e.result || '（没有输出）'));
+    if (!e.ok) { const why = String(e.result || '').replace(/^\s*\{\s*"error":\s*"|"\s*\}\s*$/g, '').split(/。先把这个原因|\n/)[0].slice(0, 220); if (why) d.firstChild.append(el('span', 'why', why)); }
+    summarize(d.group); add(); if (run && !logEl.querySelector('.tool.going')) busy('正在想下一步…'); },
   approval(e) {
     clearLive();
     const c = el('div', 'ask'), sid = cur.id, k = e.detail.kind;
     c.append(el('b', '', k === 'command' ? '要执行这条命令吗？' : k === 'diff' ? `要改 ${e.detail.path} 吗？` : e.tool === 'fetch_url' ? '要打开这个网页吗？' : e.tool === 'read_file' ? '这个文件可能有密钥，要读取吗？' : `要使用 ${e.tool} 吗？`));
     c.append(k === 'diff' ? diffView(e.detail.diff) : el('pre', 'out', k === 'command' ? e.detail.command : e.detail.args.url || e.detail.args.path || JSON.stringify(e.detail.args, null, 2)));
+    if (e.detail.guess) c.append(el('div', 'guess', '这个网址不是你给的，也不在搜索结果里，可能是助手猜的。看清楚域名再决定。'));
     for (const x of e.detail.scripts || []) { const d = el('details', 'script'); d.open = e.detail.scripts.length === 1; d.append(el('summary', '', '会运行的临时脚本 ' + x.path), el('pre', 'out', x.content)); c.append(d); }
     const row = el('div', 'row'), why = el('input'); why.placeholder = '拒绝的话，可以写原因'; why.setAttribute('aria-label', '拒绝原因');
     const btn = (t, choice, cls) => { const b = el('button', cls, t); b.onclick = guard(() => api('POST', `/sessions/${sid}/approvals/${e.id}`, { choice, reason: why.value })); return b; };
     row.append(btn('允许', 'once', 'pri')); if (e.session_label) row.append(btn(e.session_label, 'session'));
+    if (e.all_label) { const b = btn(e.all_label, 'all'); b.title = '外面的网站都直接打开；本机和局域网地址仍会问你。只对这个对话有效'; row.append(b); }
     if (e.tool === 'write_file' && e.detail.new) { const t = btn('放到 .tmp', 'scratch'); t.title = '只是临时用的文件，别放进我的文件夹'; row.append(t); }
     row.append(why, btn('拒绝', 'deny')); c.append(row); askEls[e.id] = c; add(c); chat.scrollTop = chat.scrollHeight;
   },
@@ -172,7 +178,7 @@ function reset() {
 function heading() {
   if (window.dash?.on()) return;
   $('#title').textContent = cur?.title || '新对话'; const w = cur?.workspace || draftWs;
-  $('#ws').textContent = w; $('#ws').title = w + (cur || draftProject ? '\n点击浏览' : '\n点击更换');
+  $('#ws').textContent = tilde(w || ''); $('#ws').title = w + (cur || draftProject ? '\n点击浏览' : '\n点击更换');
 }
 function draft(p) { window.voice?.moved(undefined);
   window.dash?.hide();
@@ -220,16 +226,33 @@ $('#model').onchange = guard(async () => { paintDown(); await setModel(); });
 $('#assistant').onchange = guard(async () => { pickModel($('#assistant').value); if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { assistant: $('#assistant').value, model: $('#model').value, tools: null }); else draftSetup.tools = null; window.files.setupChanged(); });
 
 const setWs = w => { draftWs = w; draftSetup.folders = draftSetup.folders.filter(f => f.path !== w); heading(); window.files.setupChanged(); };
-// 桌面版用系统的选择窗口；浏览器里手动填路径
-const pickFolder = title => desk ? desk.pickFolder(cur?.workspace || draftWs) : new Promise(done => {
-  const d = $('#pick'); $('#pickt').textContent = title; $('#pickv').value = cur?.workspace || draftWs; let out = null;
-  $('#pickok').onclick = () => { out = $('#pickv').value.trim() || null; d.close(); }; $('#pickno').onclick = () => d.close(); d.onclose = () => done(out); d.showModal();
+// 选文件夹。用自己的窗口，不直接弹系统的：系统那个是另一个程序，偶尔会卡住，整个 PDA 跟着没反应
+const pickFolder = title => new Promise(done => {
+  const d = $('#pick'), v = $('#pickv'), box = $('#picklist'), msg = $('#pickmsg'); let out = null, n = 0, at = '';
+  const say = (t, bad) => { msg.className = 'msg' + (bad ? ' bad' : ''); msg.textContent = t; };
+  const row = (name, path, cls) => { const b = el('button', 'pdir ' + (cls || ''), name); b.type = 'button'; b.title = path; b.onclick = () => go(path); return b; };
+  async function go(path) {
+    const me = ++n, before = v.value; say('');
+    try {
+      const r = await api('GET', '/dirs?path=' + encodeURIComponent(path)); if (me !== n || !d.open) return null; at = r.path; if (v.value === before) v.value = r.path;      // 等结果时又在填别的，就不要盖掉
+     
+      box.replaceChildren(...(r.parent ? [row('上一级', r.parent, 'up')] : []), ...r.dirs.map(x => row(x, (r.path === '/' ? '' : r.path) + '/' + x))); if (!r.dirs.length) box.append(el('p', 'note', '里面没有文件夹')); box.scrollTop = 0;
+      $('#pickquick').replaceChildren(...[[r.home, '个人文件夹'], ...r.recent.filter(p => p !== r.home).map(p => [p, p.split('/').pop()])].map(([p, t]) => { const b = row(t, p, 'chip'); b.classList.toggle('on', p === r.path); return b; })); return true;
+    } catch (e) { if (me !== n) return null; say(e.message, true); return false; }      // null：已经去别处了
+  }
+  $('#pickt').textContent = title; v.value = cur?.workspace || draftWs; box.replaceChildren(); $('#pickquick').replaceChildren(); $('#picksys').hidden = !desk;
+  const ok = async () => { if (v.value.trim() !== at && !await go(v.value)) return; out = at; d.close(); };
+  d.querySelector('form').onsubmit = e => { e.preventDefault(); go(v.value); };      // 路径里按回车：去那里看看
+  $('#pickok').onclick = ok; $('#pickno').onclick = () => d.close(); d.onclose = () => { n++; done(out); };
+  $('#picknew').onclick = () => window.sidebar.ask('新文件夹的名字', '', async name => { try { await go((await api('POST', '/dirs', { path: at, name })).path); } catch (e) { say(e.message, true); } });
+  $('#picksys').onclick = async () => { say('在等系统的窗口…'); const p = await desk.pickFolder(at).catch(e => { say(e.message, true); }); if (p) go(p); else if (p === null) say(''); };
+  d.showModal(); v.focus(); go(v.value).then(x => { if (x === false) go(''); });
 });
 $('#ws').onclick = guard(async () => { if (cur || draftProject) return window.files.show('files'); const p = await pickFolder('用哪个文件夹？'); if (p) setWs(p); });
 
 // 给 files.js 用：当前对话（或还没发出的新对话）的文件夹和工具
 window.pda = {
-  el, api, guard, toast, md, desk, pickFolder, changeCount: () => chgCount, loadInfo,
+  el, api, guard, toast, md, tilde, desk, pickFolder, changeCount: () => chgCount, loadInfo,
   setup: () => { const s = cur || { workspace: draftWs || info?.default_workspace || '/', ...draftSetup }; return { workspace: s.workspace, folders: s.folders, tools: s.tools, all: info.tools, defaults: info.assistants.find(a => a.id === $('#assistant').value)?.tools || [] }; },
   // 下拉框：第一项是「跟随默认」
   options(sel, xs, none, value) { sel.replaceChildren(...[{ id: '', name: none }, ...xs].map(x => { const o = el('option', '', x.name); o.value = x.id; return o; })); sel.value = value || ''; if (sel.selectedIndex < 0) sel.value = ''; },
