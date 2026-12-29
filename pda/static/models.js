@@ -7,6 +7,7 @@
     ['MLX-LM / LM Studio / vLLM', 'openai', 'http://localhost:8080/v1', 1, 32768, $t('端口一般是：MLX-LM 8080，LM Studio 1234，vLLM 8000。没设密钥就空着。')],
     ['OpenAI', 'openai', '', 2, 64000, ''], ['Claude', 'anthropic', '', 2, 150000, ''], ['Gemini', 'gemini', '', 2, 200000, ''], ['DeepSeek', 'deepseek', '', 2, 64000, ''],
     ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1', 2, 64000, ''], [$t('硅基流动'), 'openai', 'https://api.siliconflow.cn/v1', 2, 64000, ''],
+    ['NVIDIA', 'openai', 'https://integrate.api.nvidia.com/v1', 2, 64000, $t('密钥在 build.nvidia.com 申请，nvapi- 开头。要选支持工具调用的模型，助手才能动手。保存后点「试一句」，确认密钥和模型都能用。')],
     [$t('其他 OpenAI 兼容接口'), 'openai', 'https://', 1, 64000, $t('填服务商文档里的 Base URL，一般以 /v1 结尾。')]];
   let kind, old, found = [], again = () => { }, seq = 0;
   const f = { name: $('#mdname'), base: $('#mdbase'), key: $('#mdkey'), model: $('#mdmodel'), ctx: $('#mdctx') }, say = (t, bad) => { $('#mdmsg').className = 'msg' + (bad ? ' bad' : ''); $('#mdmsg').textContent = t; };
@@ -46,14 +47,18 @@
     $('#mduse').checked = !old && !now?.ready; dlg.showModal(); if (old) probe(); else $('#mdkinds button').focus();
   }
   dlg.querySelector('form').onsubmit = guard(async e => {
-    e.preventDefault(); const b = $('#mdok'); b.disabled = true; seq++;
+    e.preventDefault(); if (old?.has_key && f.key.value.trim() && !confirm($t`「${old.name}」已经存了密钥，要换成新填的吗？旧的找不回来。`)) return; const b = $('#mdok'); b.disabled = true; seq++;
     try { await api(old ? 'PUT' : 'POST', '/models' + (old ? '/' + encodeURIComponent(old.id) : ''), body()); f.key.value = ''; dlg.close(); toast(old ? $t('已保存') : $t`已添加「${f.name.value.trim()}」`); if ($('#mduse').checked) await use(); await loadInfo(); await again(); }
     catch (x) { say(x.message, true); } finally { b.disabled = false; }
   });
   // 当前是新对话时，输入框旁的菜单也马上换过去
   async function use() { await loadInfo(); const s = $('#model'), id = window.pda.info().default_model; if (!window.pda.current() && [...s.options].some(o => o.value === id)) s.value = id; }
-  $('#mddel').onclick = guard(async () => { if (!confirm($t`删除「${old.name}」？配置里的这一项和它的密钥都会删掉。用过它的对话会留着。`)) return; try { await api('DELETE', '/models/' + encodeURIComponent(old.id)); } catch (e) { say(e.message, true); return; } dlg.close(); toast($t`已删除「${old.name}」`); await loadInfo(); await again(); });
+  async function drop(id, name) {
+    if (!confirm($t`删除「${name}」？配置里的这一项和它的密钥都会删掉。用过它的对话会留着。`)) return false;
+    await api('DELETE', '/models/' + encodeURIComponent(id)); toast($t`已删除「${name}」`); await loadInfo(); return true;
+  }
+  $('#mddel').onclick = guard(async () => { try { if (!await drop(old.id, old.name)) return; } catch (e) { say(e.message, true); return; } dlg.close(); await again(); });
   $('#mdprobe').onclick = probe; $('#mdno').onclick = () => dlg.close(); dlg.addEventListener('close', () => { f.key.value = ''; seq++; });
   f.base.oninput = f.key.oninput = hints; f.model.oninput = () => { fit(); hints(); }; f.key.onchange = () => { if (f.key.value && !found.length) probe(); };
-  window.models = { open };
+  window.models = { open, drop };
 })();

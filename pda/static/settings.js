@@ -99,7 +99,7 @@
   function drawKeys() {
     $('#keys').replaceChildren(...Object.entries(info().keys).map(([k, ok]) => {
       const l = el('div', 'line'), i = el('input'), b = el('button', '', $t('保存')); i.type = 'password'; i.placeholder = ok ? $t('已保存，填新的可替换') : $t('还没填'); i.setAttribute('aria-label', k + $t(' 密钥'));
-      b.onclick = guard(async () => { if (!i.value) return; await api('POST', '/keys', { name: k, value: i.value }); toast($t('已保存到钥匙串')); await loadInfo(); drawKeys(); });
+      b.onclick = guard(async () => { if (!i.value.trim()) return; if (ok && !confirm($t`「${k}」已经存了密钥，要换成新填的吗？旧的找不回来。`)) return; await api('POST', '/keys', { name: k, value: i.value }); toast($t('已保存到钥匙串')); await loadInfo(); drawKeys(); });
       l.append(el('span', '', k), i, b); return l;
     }));
     if (!$('#keys').children.length) $('#keys').append(el('p', 'note', $t('现在没有要填的密钥。云端模型在「模型 → 添加模型服务」里加，密钥也在那里填。')));
@@ -128,7 +128,10 @@
       again.disabled = false;
     };
     const ed = el('button', 'ghost', $t('修改')); ed.setAttribute('aria-label', $t`修改「${src.name}」`); ed.onclick = guard(() => window.models.open(src.id, drawSources)); again.onclick = detect; l.append(el('span', '', src.name), m, again, ed); box.append(l, more);
-    if (main.ready) detect(); else m.textContent = $t('还没有密钥，填好后会自动检测');
+    if (main.ready) detect(); else {
+      m.textContent = $t('还没有密钥，填好后会自动检测'); again.hidden = true;
+      const no = el('button', 'ghost', $t('删除')); no.setAttribute('aria-label', $t`删除「${src.name}」`); no.onclick = guard(async () => { if (await window.models.drop(src.id, src.name)) drawSources(); }); ed.before(no);
+    }
     return box;
   }
 

@@ -25,6 +25,13 @@ mac:
   extendInfo:
     NSLocalNetworkUsageDescription: 用来连接局域网里的模型服务，例如 Ollama。
     NSMicrophoneUsageDescription: 用来语音输入和语音聊天。识别在本机进行，声音不上传。
+    # 能用 PDA 打开的文件，和 doctypes.json 一样（测试会核对）
+    CFBundleDocumentTypes:
+      - {"CFBundleTypeName": "Text and code", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["net.daringfireball.markdown", "public.plain-text", "public.text", "public.source-code", "public.script", "public.json", "public.yaml", "public.xml", "public.comma-separated-values-text", "public.tab-separated-values-text", "public.log"]}
+      - {"CFBundleTypeName": "Text and code (by extension)", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["md", "markdown", "mdx", "txt", "text", "log", "rst", "adoc", "tex", "py", "pyi", "ipynb", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte", "css", "scss", "less", "html", "htm", "java", "kt", "kts", "go", "rs", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm", "rb", "php", "pl", "lua", "r", "sql", "sh", "bash", "zsh", "fish", "json", "jsonl", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties", "xml", "svg", "csv", "tsv", "diff", "patch", "gradle", "cmake", "proto", "graphql", "tf", "dockerfile"]}
+      - {"CFBundleTypeName": "Documents", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["com.adobe.pdf", "org.openxmlformats.wordprocessingml.document", "org.openxmlformats.spreadsheetml.sheet", "com.microsoft.excel.xls"]}
+      - {"CFBundleTypeName": "Folder", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["public.folder"]}
+    UTImportedTypeDeclarations: [{"UTTypeIdentifier": "net.daringfireball.markdown", "UTTypeDescription": "Markdown", "UTTypeConformsTo": ["public.plain-text"], "UTTypeTagSpecification": {"public.filename-extension": ["md", "markdown"]}}]
 dmg: { title: "PDA ${version}", contents: [{ x: 140, y: 170 }, { x: 400, y: 170, type: link, path: /Applications }] }
 linux:
   target: [deb, AppImage]
@@ -32,6 +39,7 @@ linux:
   category: Utility
   maintainer: PDA <noreply@example.com>
   syncDesktopName: true
+  mimeTypes: [text/plain, text/markdown, text/csv, text/x-python, text/x-script.python, application/json, application/yaml, application/pdf, inode/directory]
   executableName: pda
 deb:
   packageName: pda-assistant

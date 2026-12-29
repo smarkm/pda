@@ -3,10 +3,12 @@ const call = name => (...a) => ipcRenderer.invoke(name, ...a);
 contextBridge.exposeInMainWorld('desktop', {
   pickFolder: call('pick-folder'),
   reveal: call('reveal'),
+  openFile: call('open-file'),
   trash: call('trash'),
   notifyTest: call('notify-test'),
   seen: id => ipcRenderer.send('seen', id),
   onOpenSession: f => ipcRenderer.on('open-session', (_, id) => f(id)),
+  onOpenFile: f => { ipcRenderer.on('open-file', (_, x) => f(x)); ipcRenderer.send('ui-ready'); },
   badge: n => ipcRenderer.send('badge', n),
   onStatus: f => ipcRenderer.on('status', (_, text) => f(text)),
   term: {

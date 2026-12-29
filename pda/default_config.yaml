@@ -104,4 +104,7 @@ search:
   provider: none
   # url: http://127.0.0.1:8080
 
+# 工具说明每次都要发给模型。auto：云端模型先只带一份简短清单，它要用时再带完整的，省 token；本地模型一直带全（小模型容易忘了要）
+# 也可以写 true（都按需）或 false（都带全）
+tools_on_demand: auto
 max_steps: 60                 # 一次回复里最多调用几次模型，防止死循环

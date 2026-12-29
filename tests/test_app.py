@@ -842,10 +842,81 @@ def test_safe_profile_mac(tmp_path):
     assert ".env" in p[-1] and ".env" in p[-2] and "(deny network*)" in "".join(p) and all(l.count("(") == l.count(")") for l in p)
 
 
+def test_drop_samples(tmp_path, monkeypatch):
+    from pda import engine
+    keys = {}; monkeypatch.setattr(config, "get_key", lambda n, strict=False: keys.get(n))
+    async def go(e, sid):
+        raw = (Path(config.__file__).parent / "default_config.yaml").read_text("utf-8")
+        block = "".join(f"  - id: {i}\n    name: {n}\n    model: {m}\n    key: {k}\n    context: {c}\n" for i, n, m, k, c in engine.SAMPLES); old = raw.replace("  # 其他模型在", block + "  # 其他模型在", 1)
+        def again(text): config.CONFIG.write_text(text, "utf-8"); e.cfg = config.load(); e.store.put("samples_dropped", None); e.drop_samples(); return [m.id for m in e.cfg.models]
+        assert again(old) == ["local"] and config.CONFIG.read_text("utf-8") == raw and config.CONFIG.with_suffix(".yaml.bak").read_text("utf-8") == old
+        keys["gemini"] = "x"; assert again(old.replace("Claude Sonnet", "我的 Claude")) == ["local", "claude", "gemini"]
+        e.store.put("last_model", "deepseek::deepseek-x"); assert "deepseek" in again(old); e.store.put("last_model", None)
+        config.CONFIG.write_text(old, "utf-8"); e.cfg = config.load(); e.drop_samples(); assert len(e.cfg.models) == 4      # 只清一次
+        def boom(n, strict=False): raise OSError("锁着")
+        monkeypatch.setattr(config, "get_key", boom); assert len(again(old)) == 4 and not e.store.get("samples_dropped")
+        config.CONFIG.with_suffix(".yaml.bak").unlink()
+    run(go, tmp_path)
+
+
+def test_tools_on_demand(tmp_path):
+    """先只带简短清单；模型要了才带完整的，之后一直带着。"""
+    (tmp_path / "a.txt").write_text("内容在此")
+    async def go(e, sid):
+        names = lambda r: [t["function"]["name"] for t in r.get("tools", [])]
+        size = lambda r: len(json.dumps(r, ensure_ascii=False))
+        ev, _ = await turn(e, sid, "你好呀"); r = fake_llm.requests[-1]; assert names(r) == ["open_tools"] and "读写文件" in json.dumps(r, ensure_ascii=False) and not any(x["type"] == "kit" for x in ev); small = size(r)
+        n = len(fake_llm.requests); ev, _ = await turn(e, sid, call("open_tools", names=["basic"]), call("read_file", path="a.txt"), "完")
+        got = fake_llm.requests[n:]; assert names(got[0]) == ["open_tools"] and "read_file" in names(got[1]) and "open_tools" not in names(got[1]) and "内容在此" in results(ev)[0]
+        assert [x["type"] for x in ev if x["type"] in ("kit", "tool")] == ["kit", "tool"] and ev[-1]["steps"] == 1 and size(got[1]) > small * 2
+        await turn(e, sid, "再聊"); assert "read_file" in names(fake_llm.requests[-1])                              # 之后一直带着
+        # 没先要就直接用：替它带上，让它再来一次
+        s = e.store.new_session(tmp_path, "general", "local")["id"]; ev, _ = await turn(e, s, call("read_file", path="a.txt"), call("read_file", path="a.txt"), "完"); assert "内容在此" in results(ev)[-1] and ev[-1]["status"] == "ok"
+        # 名字写错会告诉它；以前就用过工具的旧对话直接带全；关掉工具就什么都不带；定时任务带全
+        s = e.store.new_session(tmp_path, "general", "local")["id"]; await turn(e, s, call("open_tools", names=["x"]), "完"); assert "basic" in json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False) and names(fake_llm.requests[-1]) == ["open_tools"]
+        s = e.store.new_session(tmp_path, "general", "local")["id"]; e.store.add_event(s, {"type": "tool", "id": "1", "name": "read_file", "args": {}}); await turn(e, s, "嗨"); assert "read_file" in names(fake_llm.requests[-1])
+        s = e.store.new_session(tmp_path, "general", "local", tools=[])["id"]; await turn(e, s, "嗨"); assert not names(fake_llm.requests[-1])
+        s = e.store.new_session(tmp_path, "general", "local", task="t")["id"]; await turn(e, s, "嗨"); assert "read_file" in names(fake_llm.requests[-1])
+    run(go, tmp_path, tools_on_demand=True)
+
+
+def test_slash_pick(tmp_path):
+    async def go(e, sid):
+        d = config.HOME / "skills/week-report"; d.mkdir(parents=True, exist_ok=True); (d / "SKILL.md").write_text("---\nname: week-report\ndescription: d\n---\n步骤在此")
+        assert e.picked("/week-report 做一下") == {"week-report": "skills"} and e.picked("用 /week-report，谢谢") and not e.picked("看 /Users/week-report/a 和 a/week-report /nope /week-report/x")
+        last = lambda: fake_llm.requests[-1]; names = lambda: [t["function"]["name"] for t in last().get("tools", [])]
+        n = len(fake_llm.requests); ev, _ = await turn(e, sid, "好"); assert names() == ["open_tools"]
+        e.send(sid, "/week-report 做周报"); await e.runs[sid].task
+        me = json.dumps(last()["messages"][-1], ensure_ascii=False); assert "load_skill" in names() and "点名" in me and "week-report" in me
+        assert [x["text"] for x in e.store.events(sid) if x["type"] == "user"][-1] == "/week-report 做周报"      # 界面上还是原话
+        await turn(e, sid, "继续"); assert "load_skill" in names() and "点名" not in json.dumps(last()["messages"][-1], ensure_ascii=False)
+        # 没勾选工具的对话，点了名也能用；关掉的不行
+        s = e.store.new_session(tmp_path, "general", "local", tools=[])["id"]; e.send(s, "/week-report"); await e.runs[s].task; assert "load_skill" in names() and "run_command" not in names()
+        e.switch("skill:week-report", False); assert not e.picked("/week-report 做"); e.switch("skill:week-report", True)
+        import shutil; shutil.rmtree(d)
+    run(go, tmp_path, tools_on_demand=True)
+
+
+def test_no_tools(tmp_path):
+    """工具全关掉时，说明也只剩几句。"""
+    async def go(e, sid):
+        e.store.setup(sid, tools=[]); await turn(e, sid, "你好"); r = fake_llm.requests[-1]; sys_ = str(next(m["content"] for m in r["messages"] if m["role"] == "system"))
+        assert not r.get("tools") and len(sys_) < 280 and str(tmp_path) not in sys_
+        e.store.q("UPDATE sessions SET assistant='chat', tools=NULL WHERE id=?", sid); await turn(e, sid, "接着聊"); assert "read_file" in str(fake_llm.requests[-1]["tools"])      # 助手已经没有了，用默认的
+    run(go, tmp_path)
+
+
+def test_doctypes():
+    """两种 Mac 应用登记的文件类型要一样。"""
+    r = Path(config.__file__).parents[1] / "pack"; a = json.loads((r / "doctypes.json").read_text("utf-8")); b = yaml.safe_load((r / "builder.yml").read_text("utf-8"))["mac"]["extendInfo"]
+    assert all(b[k] == v for k, v in a.items()) and all(t["LSHandlerRank"] == "Alternate" for t in a["CFBundleDocumentTypes"])
+    import plistlib; assert plistlib.loads(plistlib.dumps(a)) == a
+
+
 def test_usage(tmp_path):
     async def go(e, sid):
         await turn(e, sid, call("read_file", path="没有"), "完"); u = e.store.usage(sid)
-        assert u["got"] == 40 and u["cached"] == 800 and u["sent"] > 2000 and u["last"] < u["sent"] and u["size"] and e.status(sid)["usage"] == u
+        assert u["got"] == 40 and u["cached"] == 800 and u["sent"] > 2000 and u["last"] < u["sent"] and u["size"] and abs(sum(u["parts"].values()) - u["last"]) < 3 and e.store.events(sid)[-1]["sent"] == u["sent"] and e.status(sid)["usage"] == u
         await turn(e, sid, "再来"); assert e.store.usage(sid)["got"] == 60
     run(go, tmp_path)
 

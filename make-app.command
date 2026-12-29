@@ -17,6 +17,12 @@ for kv in CFBundleName=PDA CFBundleDisplayName=PDA CFBundleIdentifier=local.smar
           "NSMicrophoneUsageDescription=用来语音输入和语音聊天。识别在本机进行，声音不上传。"; do
   plutil -replace "${kv%%=*}" -string "${kv#*=}" "$P"
 done
+# 登记能打开哪些文件，访达的「打开方式」里就会有 PDA；不抢已有的默认应用
+.venv/bin/python - "$P" <<'PY'
+import json, pathlib, plistlib, sys
+p = pathlib.Path(sys.argv[1]); d = plistlib.loads(p.read_bytes())
+p.write_bytes(plistlib.dumps({**d, **json.loads(pathlib.Path("pack/doctypes.json").read_text("utf-8"))}))
+PY
 cp desktop/icon.icns "$TMP/Contents/Resources/pda.icns"
 mkdir -p "$TMP/Contents/Resources/app"
 .venv/bin/python - "$REPO" "$TMP/Contents/Resources/app" <<'PY'
@@ -37,6 +43,7 @@ mkdir -p "$DEST"
 rm -rf "$OUT"
 mv "$TMP" "$OUT"
 touch "$OUT"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$OUT" || true      # 让系统马上认到新登记的文件类型
 echo "好了：$OUT"
 echo "把它拖到 Dock 即可。"
 open -R "$OUT"

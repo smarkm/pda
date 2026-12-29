@@ -56,9 +56,19 @@ function reopen() {
 app.setName('PDA');
 // Linux：朗读要显式打开系统语音引擎；默认菜单里的 Ctrl+W、Ctrl+R 会和终端抢键，去掉
 if (process.platform === 'linux') { app.commandLine.appendSwitch('enable-speech-dispatcher'); Menu.setApplicationMenu(null); }
+// 从访达或文件管理器用 PDA 打开的文件：界面准备好了再交过去
+let waiting = [], uiReady = false;
+function openFiles(paths) {
+  for (const p of paths) { try { waiting.push({ path: fs.realpathSync(p), dir: fs.statSync(p).isDirectory() }); } catch { note('WARNING', $t`打不开文件：${p}`); } }
+  if (!waiting.length) return; if (win?.isMinimized()) win.restore(); show(); if (app.isReady()) app.focus({ steal: true }); handOver();
+}
+function handOver() { if (!uiReady || !win || !waiting.length) return; const all = waiting; waiting = []; for (const f of all.slice(0, 20)) win.webContents.send('open-file', f); }
+const given = (argv, cwd) => argv.slice(1).filter(a => a && !a.startsWith('-')).map(a => path.resolve(cwd, a)).filter(p => p !== __dirname && p !== app.getAppPath() && p !== root && fs.existsSync(p));
+app.on('open-file', (e, p) => { e.preventDefault(); openFiles([p]); });      // macOS；可能在启动完成之前就来
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', show);
+  if (!MAC) openFiles(given(process.argv, process.cwd()));
+  app.on('second-instance', (_, argv, cwd) => { show(); if (!MAC) openFiles(given(argv, cwd)); });
   app.whenReady().then(async () => {
     note('INFO', $t`启动，Electron ${process.versions.electron}，${process.execPath}`);
     env = { ...process.env, PATH: await loginPath() };
@@ -129,6 +139,7 @@ function window_() {
   win.webContents.on('will-navigate', (e, u) => { if (new URL(u).origin !== origin) e.preventDefault(); });
   win.webContents.on('console-message', e => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) note('ERROR', $t`界面：${e.message}（${path.basename(String(e.sourceId || '').split('?')[0])}:${e.lineNumber}）`); });
   win.webContents.on('render-process-gone', (_, d) => note('ERROR', $t('界面进程退出：') + d.reason)); win.on('unresponsive', () => note('WARNING', $t('界面没有响应'))); win.on('responsive', () => note('INFO', $t('界面恢复响应')));
+  win.webContents.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) uiReady = false; });
   win.on('focus', () => notices.close(hash()));      // 已经看到了，收起通知
   // 关窗口只是隐藏，定时任务继续跑；⌘Q 才真正退出
   win.on('close', e => { if (process.platform === 'darwin' && !quitting) { e.preventDefault(); win.hide(); } });
@@ -209,6 +220,15 @@ ipcMain.handle('pick-folder', async (e, current) => {
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('reveal', (e, p) => { if (fromUI(e) && path.isAbsolute(String(p)) && fs.existsSync(p)) shell.showItemInFolder(p); });
+// 用系统默认的应用打开。打开就等于运行的（脚本、程序、安装包），只在访达里显示：文件可能是助手写的，双击不该直接执行
+const RUNS = /\.(app|command|tool|sh|bash|zsh|fish|csh|py|pyw|pl|rb|php|js|mjs|cjs|jar|scpt|scptd|applescript|workflow|action|terminal|pkg|mpkg|dmg|prefpane|kext|mobileconfig|webloc|inetloc|fileloc|url|exe|msi|bat|cmd|com|ps1|vbs|lnk|scr|desktop|appimage|deb|rpm|run)$/i;
+const PLAIN = /\.(mp4|m4v|mov|mkv|webm|avi|mp3|m4a|wav|aac|flac|ogg|png|jpe?g|gif|webp|heic|tiff?|bmp|svg|pdf|docx?|xlsx?|pptx?|key|pages|numbers|odt|ods|odp|csv|tsv|txt|md|rtf|epub|psd|ai|sketch|fig|srt|vtt)$/i;      // 从移动硬盘拷来的常带着执行权限，不算程序
+ipcMain.handle('open-file', async (e, p) => {
+  if (!fromUI(e) || !path.isAbsolute(String(p))) return 'missing';
+  let real, st; try { real = fs.realpathSync(p); st = fs.statSync(real); } catch { return 'missing'; }
+  if (!st.isFile() || RUNS.test(real) || RUNS.test(p) || (!PLAIN.test(real) && st.mode & 0o111)) { shell.showItemInFolder(p); return 'runs'; }
+  const bad = await shell.openPath(real); if (bad) note('WARNING', $t`打不开文件：${bad}`); return bad ? 'noapp' : '';
+});
 // 用户在文件树里删除：移到废纸篓，可以找回。返回没删掉的
 ipcMain.handle('trash', async (e, paths) => {
   if (!fromUI(e) || !Array.isArray(paths)) return [];
@@ -222,6 +242,7 @@ ipcMain.handle('trash', async (e, paths) => {
   }
   return failed;
 });
+ipcMain.on('ui-ready', e => { if (fromUI(e)) { uiReady = true; handOver(); } });
 ipcMain.on('seen', (e, id) => { if (fromUI(e) && win?.isFocused()) notices.close(String(id)); });
 ipcMain.handle('notify-test', e => fromUI(e) ? notices.test() : '');
 ipcMain.on('badge', (e, n) => { if (fromUI(e) && process.platform === 'darwin') app.dock.setBadge(n > 0 ? String(Math.min(n | 0, 99)) : ''); });

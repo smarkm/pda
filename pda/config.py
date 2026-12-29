@@ -108,6 +108,7 @@ class Config(Strict):
     search: Search = Search()
     tasks: list[Task] = []
     max_steps: int = Field(60, ge=1)
+    tools_on_demand: Literal["auto", True, False] = "auto"      # 先只带一段简短清单，模型要用时再带完整工具；auto 只对云端模型这样
 
     @model_validator(mode="after")
     def refs(self):
@@ -204,7 +205,7 @@ def save(text: str) -> Config:
 
 
 # ---- 密钥：系统钥匙串优先，环境变量 <名字>_API_KEY 兜底 ----
-def get_key(name: Optional[str]) -> Optional[str]:
+def get_key(name: Optional[str], strict=False) -> Optional[str]:
     if not name:
         return None
     try:
@@ -213,7 +214,8 @@ def get_key(name: Optional[str]) -> Optional[str]:
         if value:
             return value
     except Exception:
-        pass
+        if strict:                 # 要分清「没有」和「读不到」时用
+            raise
     return os.environ.get(name.upper().replace("-", "_") + "_API_KEY")
 
 

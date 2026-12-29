@@ -1,0 +1,9 @@
+{
+  "CFBundleDocumentTypes": [
+    {"CFBundleTypeName": "Text and code", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["net.daringfireball.markdown", "public.plain-text", "public.text", "public.source-code", "public.script", "public.json", "public.yaml", "public.xml", "public.comma-separated-values-text", "public.tab-separated-values-text", "public.log"]},
+    {"CFBundleTypeName": "Text and code (by extension)", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["md", "markdown", "mdx", "txt", "text", "log", "rst", "adoc", "tex", "py", "pyi", "ipynb", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte", "css", "scss", "less", "html", "htm", "java", "kt", "kts", "go", "rs", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm", "rb", "php", "pl", "lua", "r", "sql", "sh", "bash", "zsh", "fish", "json", "jsonl", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties", "xml", "svg", "csv", "tsv", "diff", "patch", "gradle", "cmake", "proto", "graphql", "tf", "dockerfile"]},
+    {"CFBundleTypeName": "Documents", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["com.adobe.pdf", "org.openxmlformats.wordprocessingml.document", "org.openxmlformats.spreadsheetml.sheet", "com.microsoft.excel.xls"]},
+    {"CFBundleTypeName": "Folder", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["public.folder"]}
+  ],
+  "UTImportedTypeDeclarations": [{"UTTypeIdentifier": "net.daringfireball.markdown", "UTTypeDescription": "Markdown", "UTTypeConformsTo": ["public.plain-text"], "UTTypeTagSpecification": {"public.filename-extension": ["md", "markdown"]}}]
+}

@@ -12,10 +12,10 @@
 
   async function show() {
     window.voice?.away();      // 看板上看不到语音条，不让麦克风在后台开着
-    view.hidden = false; body.classList.add('dash'); $('#dashbtn').classList.add('on'); $('#title').textContent = $t('看板'); $('#ws').hidden = true; $('#showchanges').hidden = true;
+    view.hidden = false; body.classList.add('dash'); $('.dtop').hidden = !!big; $('#dashbtn').classList.add('on'); $('#title').textContent = $t('看板'); $('#ws').hidden = true; $('#showchanges').hidden = true;
     history.replaceState(null, '', '#dash'); sig = ''; window.sidebar.refresh(); await load(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 5000);
   }
-  function hide() { if (!on()) return; view.hidden = true; body.classList.remove('dash'); $('#dashbtn').classList.remove('on'); $('#ws').hidden = false; clearInterval(timer); }
+  function hide() { if (!on()) return; view.hidden = true; $('.dtop').hidden = true; body.classList.remove('dash'); $('#dashbtn').classList.remove('on'); $('#ws').hidden = false; clearInterval(timer); }
   let edits = 0, saving = Promise.resolve();      // 取数途中改过待办，就丢掉这次取到的旧数据
   async function load() { const at = edits, got = await saving.then(() => api('GET', '/panels')).catch(() => null); if (!got || drag || at !== edits) return; list = got; draw(); }
 
@@ -188,8 +188,8 @@
   }
   const busy = new Set();      // 正在手动刷新的
   async function refresh(p) {
-    if (busy.has(p.id)) return; busy.add(p.id); sig = ''; draw();
-    try { await Promise.all([api('POST', `/panels/${p.id}/refresh`), new Promise(r => setTimeout(r, 400))]); } finally { busy.delete(p.id); sig = ''; draw(); await load(); if (p.type === 'schedule') window.sidebar.refresh(); }
+    if (busy.has(p.id)) return; busy.add(p.id); draw();
+    try { await Promise.all([api('POST', `/panels/${p.id}/refresh`), new Promise(r => setTimeout(r, 400))]); } finally { busy.delete(p.id); draw(); await load(); if (p.type === 'schedule') window.sidebar.refresh(); }
   }
   // 全部刷新：定时任务会花模型调用，不包括在内
   $('#panelre').onclick = guard(async () => { const b = $('#panelre'); b.classList.add('spinning'); b.disabled = true; await Promise.allSettled(shown().filter(p => !['todo', 'schedule'].includes(p.type)).map(refresh)); b.classList.remove('spinning'); b.disabled = false; });
@@ -198,11 +198,24 @@
     const boards = [...new Set(list.map(p => p.board).filter(Boolean))]; if (board && !boards.includes(board)) board = '';
     veilAll(); $('#boards').replaceChildren(...(boards.length ? ['', ...boards] : []).map(b => { const x = el('button', b === board ? 'on' : '', b || $t('全部')); x.onclick = () => { board = b; sig = ''; draw(); }; return x; }));
     // 正在待办里打字时先不重画
-    if (big && !list.some(p => p.id === big)) big = null; view.classList.toggle('big', !!big);
-    const now = JSON.stringify([big, shown(), Math.floor(Date.now() / 60000)]); if (now === sig || (sig && grid.contains(document.activeElement) && document.activeElement.value)) return; sig = now;
-    const pos = Object.fromEntries([...grid.querySelectorAll('.panel')].map(c => [c.dataset.id, Math.max(...[...c.querySelectorAll('.pbody,.scroll')].map(x => x.scrollTop))]));
+    if (big && !list.some(p => p.id === big)) big = null; view.classList.toggle('big', !!big); $('.dtop').hidden = !!big || !on();
+    const now = JSON.stringify([big, shown(), Math.floor(Date.now() / 60000), [...busy]]), force = !sig; if (now === sig || (sig && grid.contains(document.activeElement) && document.activeElement.value)) return; sig = now;
     if (!list.length) { const e = el('div', 'dempty'); e.append(el('h2', '', $t('把常看的信息放到一起')), el('p', 'note', $t('待办、新闻、职位、汇率、算力，或者让助手定时整理的内容。'))); const b = el('button', 'pri', $t('添加第一个面板')); b.onclick = choose; e.append(b); return grid.replaceChildren(e); }
-    grid.replaceChildren(...(big ? list.filter(p => p.id === big) : shown()).map(card)); layout(); for (const c of grid.querySelectorAll('.panel')) if (pos[c.dataset.id]) for (const x of c.querySelectorAll('.pbody,.scroll')) x.scrollTop = pos[c.dataset.id];
+    // 只换有变化的面板：算力几秒就更新一次，全部重建的话页面会抖，还会跳回顶上
+    const top = view.scrollTop, want = big ? list.filter(p => p.id === big) : shown(), ids = shown().map(p => p.id), old = Object.fromEntries(cards().map(c => [c.dataset.id, c])), changed = [];
+    const inner = c => [...c.querySelectorAll('.pbody,.scroll')];
+    for (const n of [...grid.children]) if (!want.some(p => p.id === n.dataset.id)) n.remove();
+    let at = grid.firstElementChild;
+    for (const p of want) {
+      const was = old[p.id], key = JSON.stringify([p, big, ids, busy.has(p.id), ['todo', 'system'].includes(p.type) ? 0 : Math.floor(Date.now() / 60000)]), same = !force && was?.key === key;
+      if (same && was === at) { at = at.nextElementSibling; continue; }
+      const pos = was ? Math.max(0, ...inner(was).map(x => x.scrollTop)) : 0, c = same ? was : card(p); c.key = key;
+      if (was && was === at) { at = at.nextElementSibling; was.replaceWith(c); } else { grid.insertBefore(c, at); if (was && was !== c) was.remove(); }
+      changed.push([c, p, pos]);
+    }
+    if (force) layout(); else for (const [c, p] of changed) place(c, p);
+    for (const [c, , pos] of changed) if (pos) for (const x of inner(c)) x.scrollTop = pos;
+    if (view.scrollTop !== top) view.scrollTop = top;
   }
 
   // ---- 添加和编辑 ----

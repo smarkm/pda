@@ -3,7 +3,9 @@
 #   bash start.sh           桌面窗口
 #   bash start.sh --web     只用浏览器，不装 Electron
 #   bash start.sh --setup   只装依赖，不启动
+#   bash start.sh 文件      启动并打开这个文件或文件夹
 set -e
+FILES=(); for f in "$@"; do [ -e "$f" ] && FILES+=("$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"); done      # 要打开的文件或文件夹
 cd "$(dirname "$0")"
 LINUX=""; [ "$(uname -s)" = Linux ] && LINUX=1
 PY=""
@@ -40,4 +42,4 @@ if [ -n "$LINUX" ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_u
   fi
 fi
 [ "$1" = "--setup" ] && exit 0
-cd desktop && exec ./node_modules/.bin/electron .
+cd desktop && exec ./node_modules/.bin/electron . ${FILES[@]+"${FILES[@]}"}

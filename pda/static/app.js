@@ -59,12 +59,33 @@ const clearLive = () => { live?.node.remove(); live = null; };
 let run = null, unfinished = false;
 const took = s => s < 60 ? $t`${s} 秒` : s < 3600 ? $t`${Math.floor(s / 60)} 分 ${s % 60} 秒` : $t`${Math.floor(s / 3600)} 小时 ${Math.floor(s % 3600 / 60)} 分`;
 const facts = (secs, steps) => took(Math.max(0, Math.round(secs))) + (steps ? $t` · ${steps} 步` : '');
+// 干活时的 PDA 笑脸：想的时候眼睛四处看，回答时嘴在动，等你确认时歪头看着你。动作都在 style.css 的 .pface
+function pface() {
+  const n = el('span', 'pface'); n.setAttribute('aria-hidden', 'true');
+  n.innerHTML = '<svg viewBox="230 240 580 590"><g class="look"><path class="eye" d="M294 514V306H374A72 72 0 0 1 374 450H294"/></g><g class="look"><path class="eye" d="M590 514L664 306L738 514"/></g><path class="mouth" d="M374 628H650A138 138 0 0 1 374 628Z"/></svg>'; return n;
+}
+// 新对话里的大笑脸：眼睛跟着鼠标，打字时看着输入框，点一下会笑
+function hello() {
+  const n = pface(); n.classList.add('big'); n.dataset.mood = 'idle'; let t;
+  n.onclick = () => { clearTimeout(t); n.dataset.mood = 'grin'; t = setTimeout(() => n.dataset.mood = 'idle', 900); }; return n;
+}
+let lookAt = 0;
+function look(x, y) {
+  cancelAnimationFrame(lookAt); lookAt = requestAnimationFrame(() => {
+    const n = $('.pface.big'); if (!n || !n.offsetWidth || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+    const r = n.getBoundingClientRect(), dx = x - r.left - r.width / 2, dy = y - r.top - r.height / 2, d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 220) * 40;
+    for (const g of n.querySelectorAll('.look')) g.style.transform = `translate(${dx / d * k}px,${dy / d * k}px)`;
+  });
+}
+document.addEventListener('pointermove', e => look(e.clientX, e.clientY), { passive: true });
+document.addEventListener('input', e => { if (e.target.id === 'input') { const r = e.target.getBoundingClientRect(); look(r.left + Math.min(r.width, 20 + e.target.value.length * 9), r.top + r.height / 2); } });
 function busy(label, wait) {
   if (!run) {
-    const n = el('div', 'run'), text = el('span'), time = el('span', 'time'); text.setAttribute('role', 'status'); time.setAttribute('aria-live', 'off'); n.append(el('span', 'spin'), text, time);
-    run = { node: n, text, time, started: Date.now() / 1000, steps: 0 }; run.timer = setInterval(tick, 1000);
+    const n = el('div', 'run'), text = el('span'), time = el('span', 'time'); text.setAttribute('role', 'status'); time.setAttribute('aria-live', 'off'); const face = pface(); n.append(face, text, time);
+    run = { node: n, face, text, time, started: Date.now() / 1000, steps: 0 }; run.timer = setInterval(tick, 1000);
   }
   if (label && run.text.textContent !== label) run.text.textContent = label;
+  const mood = wait ? 'ask' : live ? 'talk' : 'think'; if (run.face.dataset.mood !== mood) run.face.dataset.mood = mood;      // 不重复设，免得动画从头来
   run.node.classList.toggle('wait', !!wait); tick(); add(run.node);
 }
 function tick() { if (run) run.time.textContent = facts(Date.now() / 1000 - run.started, run.steps); }
@@ -125,7 +146,7 @@ const short = n => n < 1000 ? String(n) : n < 999500 ? (n / 1000).toFixed(n < 99
 function showUsage(u) {
   const b = $('#usage'), n = x => x.toLocaleString('en-US'); b.hidden = !u?.sent && !u?.got; if (b.hidden) return;
   b.replaceChildren(el('span', '', '↑ ' + short(u.sent)), el('span', '', '↓ ' + short(u.got)));
-  b.title = [$t('这个对话一共用掉的 token'), $t`输入 ${n(u.sent)}` + (u.cached ? $t`（其中 ${n(u.cached)} 命中缓存，云端一般更便宜）` : ''), $t`输出 ${n(u.got)}`, $t`最近一次发了 ${n(u.last)}，占模型上下文的 ${Math.round(u.last / u.size * 100)}%`].join('\n'); b.setAttribute('aria-label', b.title);
+  b.title = [$t('这个对话一共用掉的 token'), $t`输入 ${n(u.sent)}` + (u.cached ? $t`（其中 ${n(u.cached)} 命中缓存，云端一般更便宜）` : ''), $t`输出 ${n(u.got)}`, $t`最近一次请求发了 ${n(u.last)}，占模型上下文的 ${Math.round(u.last / u.size * 100)}%`, ...(u.parts ? [$t`　之前的对话和这条消息约 ${n(u.parts.history)}`, $t`　工具说明约 ${n(u.parts.tools)}`, $t`　助手、项目和技能说明约 ${n(u.parts.system)}`] : [])].join('\n'); b.setAttribute('aria-label', b.title);
 }
 
 const handlers = {
@@ -145,6 +166,7 @@ const handlers = {
     d.doing = NAMES[e.name] ? $t`正在${NAMES[e.name]}${e.name === 'run_command' ? $t('命令') : what ? ' ' + what.slice(0, 60) : ''}…` : $t`正在用 ${e.name}…`;
     if (run) { run.steps++; busy(d.doing); }
   },
+  kit() { if (run) busy($t('正在准备工具…')); },
   tool_done(e) { const d = toolEls[e.id]; if (!d) return; d.classList.remove('going'); d.classList.add('ok'); if (!e.ok) d.classList.replace('ok', 'bad'); d.append(el('pre', 'out', e.result || $t('（没有输出）')));
     if (!e.ok) { const why = String(e.result || '').replace(/^\s*\{\s*"error":\s*"|"\s*\}\s*$/g, '').split(/。先把这个原因|\n/)[0].slice(0, 220); if (why) d.firstChild.append(el('span', 'why', $tr(why))); }
     summarize(d.group); add(); if (run && !logEl.querySelector('.tool.going')) busy($t('正在想下一步…')); },
@@ -177,7 +199,8 @@ const handlers = {
   done(e) {
     clearLive(); idle(); unfinished = false; window.files?.refresh();
     for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going');
-    if (e.status) addEnd(e.status, { ok: $t('已结束'), stopped: $t('已停止'), error: $t('出错了，没做完') }[e.status] + ' · ' + facts(e.secs, e.steps));
+    if (e.status) addEnd(e.status, { ok: $t('已结束'), stopped: $t('已停止'), error: $t('出错了，没做完') }[e.status] + ' · ' + facts(e.secs, e.steps) + (e.sent ? ` · ↑ ${short(e.sent)} ↓ ${short(e.got)}` : ''));
+    const x = logEl.lastElementChild?.firstChild; if (e.status && e.sent && x) x.title = $t`这次回复用的 token：输入 ${e.sent.toLocaleString('en-US')}，输出 ${e.got.toLocaleString('en-US')}。每一步都要把前面的内容重新发一遍，所以步数越多越大`;
   },
   usage(e) { showUsage(e); },
   reset() { if (cur) connect(); },      // 有人从某条消息重新来了：整个对话重新载入
@@ -207,13 +230,15 @@ function heading() {
   $('#title').textContent = titled(cur?.title); const w = cur?.workspace || draftWs;
   $('#ws').textContent = tilde(w || ''); $('#ws').title = w + (cur || draftProject ? $t('\n点击浏览') : $t('\n点击更换'));
 }
+let visiting = false;      // 从访达打开文件时临时用它所在的文件夹，下一个新对话就换回来
+function visit(folder) { draft(); draftWs = folder; visiting = true; draftSetup.folders = []; heading(); window.files.setupChanged(); }
 function draft(p) { window.voice?.moved(undefined);
   window.dash?.hide();
   // 项目里的新对话：沿用项目的文件夹、工具、助手和模型
-  cur = null; draftSetup = { folders: p?.folders || [], tools: p?.tools || null, project: p?.id || null }; reset(); draftWs = p ? p.workspace : draftProject ? info.default_workspace : draftWs || info.default_workspace; draftProject = p || null; history.replaceState(null, '', location.pathname); heading();
+  cur = null; draftSetup = { folders: p?.folders || [], tools: p?.tools || null, project: p?.id || null }; reset(); draftWs = p ? p.workspace : draftProject || visiting ? info.default_workspace : draftWs || info.default_workspace; draftProject = p || null; visiting = false; history.replaceState(null, '', location.pathname); heading();
   const a = info.assistants.some(x => x.id === p?.assistant) ? p.assistant : info.default_assistant;
   $('#assistant').value = a; pickModel(a); if (p?.model && [...$('#model').options].some(o => o.value === p.model)) $('#model').value = p.model; window.files?.setupChanged();
-  const e = el('div', 'empty'), logo = el('img'); logo.src = 'icon.svg'; logo.alt = ''; logo.width = 52; e.append(logo, el('h1', '', p ? $t`在「${p.name}」里做点什么？` : $t('想做点什么？')), el('p', 'note', $t('助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。'))); logEl.append(e);
+  const e = el('div', 'empty'); e.append(hello(), el('h1', '', p ? $t`在「${p.name}」里做点什么？` : $t('想做点什么？')), el('p', 'note', $t('助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。'))); logEl.append(e);
   list(); $('#input').focus();
 }
 async function setModel() {
@@ -286,7 +311,7 @@ window.pda = {
   // 下拉框：第一项是「跟随默认」
   options(sel, xs, none, value) { sel.replaceChildren(...[{ id: '', name: none }, ...xs].map(x => { const o = el('option', '', x.name); o.value = x.id; return o; })); sel.value = value || ''; if (sel.selectedIndex < 0) sel.value = ''; },
   modelOptions(sel, none, value) { const o = el('option', '', none); o.value = ''; sel.replaceChildren(o, ...[...$('#model').children].map(n => { const c = n.cloneNode(true); if (c.dataset.src) c.label = c.dataset.label; for (const o of c.matches('option') ? [c] : c.children) { o.disabled = false; o.textContent = o.dataset.label ?? o.textContent; } return c; })); if (value && ![...sel.options].some(x => x.value === value)) { const e = el('option', '', value.split('::').pop()); e.value = value; sel.append(e); } sel.value = value || ''; },
-  sendText, state: () => state, open: openSession, draft, heading, current: () => cur, draftProject: () => draftProject, info: () => info,
+  sendText, state: () => state, open: openSession, draft, visit, heading, current: () => cur, draftProject: () => draftProject, info: () => info,
   renamed(s) { if (cur?.id === s.id) { cur = { ...cur, title: s.title, project: s.project }; heading(); } },
   async saveSetup(p) {
     if (cur) { cur = await api('PATCH', '/sessions/' + cur.id, p); if (state !== 'idle') toast($t('下一条消息起生效')); } else Object.assign(draftSetup, p);
@@ -327,9 +352,14 @@ guard(async () => {
   if (document.readyState !== 'complete') await new Promise(r => addEventListener('load', r, { once: true }));      // 等其他脚本都就位，不然数据先到时会用到还没有的东西
   await loadInfo();
   const id = location.hash.slice(1), old = id && (await api('GET', '/sessions')).find(s => s.id === id);   // 重启后回到原来的对话
-  if (old) { openSession(old); list(); } else { draft(); if (id === 'dash') window.dash.show(); }
+  if (old) { openSession(old); list(); } else {
+    const fresh = !id && !sessionStorage.started && (await api('GET', '/panels').catch(() => ({}))); draft();      // 刚打开应用：有面板就先看看板。界面刷新、引擎重启不算
+    if (id === 'dash' || (Array.isArray(fresh) ? fresh : fresh?.panels || []).length) window.dash.show();
+  }
+  sessionStorage.started = '1';
   if (!window.dash?.on()) window.restoreFocus?.();
   input.value = sessionStorage.input || ''; grow(); setInterval(list, 10000);
   if (info.config_error) window.settings.open('config');
   desk?.onOpenSession?.(guard(async id => { window.unmaxTerm?.(); if (cur?.id === id && !window.dash?.on()) return; const s = (await api('GET', '/sessions')).find(x => x.id === id); if (s) { openSession(s); list(); } }));
+  desk?.onOpenFile?.(guard(f => { window.unmaxTerm?.(); return window.files.arrive(f.path, f.dir); }));
   await api('POST', '/detect-local'); await loadInfo(); })();

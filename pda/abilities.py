@@ -42,9 +42,10 @@ def listing(c: config.Config, off=()) -> dict:
     """off 是用户关掉的能力 id。"""
     def row(id, group, name, names, what, broken=""):
         rules = {c.permission(n) for n in names}
-        who = [a.name for a in c.assistants if group in a.tools]
+        able = [a for a in c.assistants if a.tools]            # 本来就不带工具的不算
+        who = [a.name for a in able if group in a.tools]
         return {"id": id, "name": name, "what": what, "broken": broken or ("" if who else "还没有助手启用它"), "on": id not in off,
-                "mode": rules.pop() if len(rules) == 1 else "mixed", "who": [] if len(who) == len(c.assistants) else who}
+                "mode": rules.pop() if len(rules) == 1 else "mixed", "who": [] if len(who) == len(able) else who}
 
     basic = []
     for group, name, names, what in BASIC:

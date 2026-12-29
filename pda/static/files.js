@@ -66,6 +66,7 @@
     e.preventDefault(); if (!picked.has(r.dataset.key)) pick(r);
     const pop = $('#menupop'), one = picked.size === 1, x = r.item, add = (name, f, cls) => { const b = el('button', cls || '', name); b.onclick = () => { pop.hidePopover(); f(); }; pop.append(b); };
     pop.replaceChildren(); if (one) add(x.dir ? $t('展开或收起') : $t('打开'), r.open);
+    if (one && !x.dir && desk?.openFile) add($t('用系统应用打开'), () => outside(x.root, x.path));
     add($t('引用到对话'), () => $('#selref').click()); if (one && desk) add($t('在访达中显示'), () => desk.reveal(abs(x.root, x.path)));
     if (desk) add(one ? $t('移到废纸篓…') : $t`把 ${picked.size} 项移到废纸篓…`, guard(removePicked), 'bad');
     pop.showPopover(); const w = pop.getBoundingClientRect(); pop.style.left = Math.min(e.clientX, innerWidth - w.width - 8) + 'px'; pop.style.top = Math.min(e.clientY, innerHeight - w.height - 8) + 'px';
@@ -124,10 +125,29 @@
   }, 200); };
 
   // ---- 预览 ----
-  function openDoc(root, path) { let d = docs.find(x => x.root === root && x.path === path); if (!d) docs.push(d = { root, path, source: false }); show(d); }
+  // 能预览的在这里开；视频、压缩包这类看不了的，直接交给系统默认的应用
+  const openDoc = guard(async (root, path, here) => {
+    let d = docs.find(x => x.root === root && x.path === path);
+    if (!d && !here && desk?.openFile) { const f = await api('GET', '/fs/read?' + q({ root, path })).catch(() => null); if (['binary', 'large'].includes(f?.kind)) return outside(root, path); d = docs.find(x => x.root === root && x.path === path); }
+    if (!d) docs.push(d = { root, path, source: false }); show(d);
+  });
+  // 从访达用 PDA 打开的文件或文件夹。当前对话或某个项目本来就含它，就在那里打开；否则新对话临时用它所在的文件夹
+  async function arrive(path, isDir) {
+    const dir = isDir ? path : path.slice(0, path.lastIndexOf('/')) || '/', holds = r => dir === r || dir.startsWith(r.replace(/\/$/, '') + '/'), best = rs => rs.filter(holds).sort((a, b) => b.length - a.length)[0];
+    if (isDir ? setup().workspace !== path : !best(roots().map(r => r.path))) {
+      const p = (await api('GET', '/projects')).find(p => isDir ? p.workspace === path : best([p.workspace, ...(p.folders || []).map(f => f.path)]));
+      if (p) window.pda.draft(p); else window.pda.visit(dir);
+    } else if (window.dash?.on()) { const c = window.pda.current(); if (c) window.pda.open(c); else { const at = setup().workspace; window.pda.draft(); if (setup().workspace !== at) window.pda.visit(at); } }
+    if (isDir) return show('files'); const root = best(roots().map(r => r.path)); await openDoc(root, path.slice(root.replace(/\/$/, '').length + 1), true);      // 不再交给系统：系统默认的可能就是 PDA
+  }
+  const outside = guard(async (root, path) => {
+    const r = await desk.openFile(abs(root, path)), name = path.split('/').pop();
+    toast(!r ? $t`已用系统应用打开 ${name}` : r === 'runs' ? $t('这类文件一打开就会运行，所以只在访达里显示了') : r === 'noapp' ? $t('没有能打开这种文件的应用') : $t('文件不在了，刷新看看'));
+  });
   async function drawDoc(d) {
     const bar = el('div', 'dbar'), body = el('div', 'dbody'), isMd = /\.(md|markdown)$/i.test(d.path), top = d === doc.shown ? doc.lastChild?.scrollTop : 0;
     const p = el('span', 'path2', d.path); p.title = abs(d.root, d.path); bar.append(p);
+    if (desk?.openFile) { const o = el('button', 'ghost', $t('用系统应用打开')); o.onclick = () => outside(d.root, d.path); bar.append(o); }
     if (isMd) { const b = el('button', 'ghost', d.source ? $t('看排版') : $t('看原文')); b.onclick = () => { d.source = !d.source; drawDoc(d); }; bar.append(b); }
     bar.append(actions(d.root, d.path));
     try {
@@ -172,7 +192,7 @@
   }
 
   window.files = {
-    show, drawTabs, ref, opened: () => docs.map(d => d.root + '\0' + d.path),
+    show, drawTabs, ref, arrive, opened: () => docs.map(d => d.root + '\0' + d.path),
     setupChanged() { clearPick(); chips(); const ok = new Set(roots().map(r => r.path)); for (let i = docs.length; i--;) if (!ok.has(docs[i].root)) docs.splice(i, 1); if (typeof active !== 'string' && !docs.includes(active)) active = 'files'; if (!panel.hidden) select(active); else drawTabs(); },
     refresh() { window.mention?.stale(); if (panel.hidden) return; if (active === 'files') drawTree(); else if (typeof active !== 'string') drawDoc(active); },
   };

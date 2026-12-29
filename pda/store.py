@@ -91,10 +91,10 @@ class Store:
         r = self.one("SELECT usage FROM sessions WHERE id=?", id)
         return json.loads(r["usage"]) if r and r["usage"] else None
 
-    def add_usage(self, id, sent, got, cached, size):
+    def add_usage(self, id, sent, got, cached, size, parts=None):
         with self.lock:
             u = self.usage(id) or {"sent": 0, "got": 0, "cached": 0}
-            u = {"sent": u["sent"] + sent, "got": u["got"] + got, "cached": u["cached"] + cached, "last": sent, "size": size}
+            u = {"sent": u["sent"] + sent, "got": u["got"] + got, "cached": u["cached"] + cached, "last": sent, "size": size, "parts": parts}
             self.q("UPDATE sessions SET usage=? WHERE id=?", json.dumps(u), id)
 
     def add_event(self, session, data):

@@ -1,5 +1,5 @@
 """把 ADK 跑起来：选模型、装工具、执行前确认、推送进度。"""
-import asyncio, json, logging, time, uuid
+import asyncio, json, logging, re, time, uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,7 +20,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import abilities, config, discover, hub, net, panels, safe, schedule, tools, voice
+from . import abilities, config, discover, hub, net, panels, safe, schedule, sources, tools, voice
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -36,6 +36,21 @@ BASE = """你是 PDA（Personal Digital Assistant），用户的个人数字助�
 - Excel、Word、PDF 直接用 read_file 读，不要写脚本去解析。
 - 临时脚本和中间数据一律放在 .tmp/ 里（例如 .tmp/analyze.py），不要放进用户的文件夹；只有用户要的成品才放在外面。要装 npm 包或建虚拟环境，也先 cd .tmp 再装，脚本从那里运行。
 - 需要用 Python 处理数据时，用 "$DATA_PYTHON" 运行，它已经装好 pandas、openpyxl、xlrd，不用再安装。
+
+"""
+
+
+SAMPLES = (("deepseek", "DeepSeek", "deepseek/deepseek-chat", "deepseek", 64000), ("claude", "Claude Sonnet", "anthropic/claude-sonnet-5-6", "anthropic", 150000), ("gemini", "Gemini Flash", "gemini/gemini-flash-latest", "gemini", 200000))
+# 工具还没带上时用这段。模型调用 open_tools 之后，换成上面完整的
+LIGHT = """你是 PDA，用户的个人数字助手，在用户自己的电脑上工作，当前文件夹是 {workspace}。今天是 {today}。
+用用户使用的语言回答，简短直接。闲聊、凭知识能答的，直接回答。
+为了省 token，工具没有先带上。只要用户的要求涉及下面这些，就先调用 open_tools，马上能用，不要说自己做不到，也不要凭空猜文件内容：
+{index}
+
+"""
+OPEN = "open_tools"
+# 没有任何工具时用这段，尽量短
+TALK = """用用户使用的语言回答。今天是 {today}。你现在没有工具，读不了文件、上不了网、也不能执行操作；用户需要这些时，请他点输入框旁的「＋」打开工具。
 
 """
 
@@ -82,12 +97,17 @@ def friendly(e: BaseException) -> str:
     return f"{hints[name]}（{s[:300]}）" if name in hints else (s[:600] or name)
 
 
+class Skills(SkillToolset):
+    async def process_llm_request(self, *, tool_context, llm_request):
+        """ADK 自带一段六百多 token 的英文说明，每次请求都带，还说脚本不能运行、不许用别的工具读技能文件，和这里的做法相反。改用 skill_note 里的。"""
+
+
 class Run:
     """一次回复。"""
     def __init__(self, session):
         self.session, self.task, self.pending = session, None, {}
         self.started, self.steps = time.time(), 0
-        self.skill_note = ""
+        self.skill_note, self.used = "", {"sent": 0, "got": 0}
         self.seq, self.answer, self.marked, self.voice = None, "", False, False            # 用户那条消息的编号；最后的回答，给通知用
         self.roots = tools.Roots(session["workspace"], session["folders"])
 
@@ -104,6 +124,7 @@ class Engine:
         self.listeners: dict[str, set] = {}
         self.toolsets: dict[str, tuple] = {}
         self.mcp_lock = asyncio.Lock()
+        self.drop_samples()
         self.import_tasks()
         self.refreshing: set[str] = set()
         self.redoing: set[str] = set()
@@ -204,7 +225,42 @@ class Engine:
             self.toolsets[name] = (sig, ts)
             return ts
 
-    async def build_tools(self, run, assistant, context):
+    def picked(self, text) -> dict[str, str]:
+        """用户用 /名字 点名要用的：名字 → 工具组。写路径（/Users/…）不算。"""
+        words = re.findall(r"(?:^|(?<=\s))/([^\s/，。；：、！？,;:!?]+)(?=[\s，。；：、！？,;:!?]|$)", text)
+        if not words:
+            return {}
+        off, own = self.disabled(), {f.__name__ for f in tools.custom_tools()[0]}
+        kinds = {**{n: "custom" for n in own if "tool:" + n not in off}, **{n: "mcp:" + n for n in self.cfg.mcp if "mcp:" + n not in off}, **{n: "skills" for n in self.skill_names()}}
+        return {w: kinds[w] for w in words if w in kinds}
+
+    def groups(self, run, assistant) -> list[str]:
+        """这个对话带哪些工具组。点名用过的，就算没勾选也带上，之后继续带着。"""
+        chosen, off = run.session["tools"], self.disabled()
+        base = assistant.tools if chosen is None else self.cfg.known_tools(chosen)
+        said = self.picked("\n".join(x["text"] for x in self.store.events(run.session["id"]) if x["type"] == "user")).values()
+        return [g for g in dict.fromkeys([*base, *said]) if g not in off]
+
+    def skill_names(self, on_bad=lambda n: None) -> list[str]:
+        off = self.disabled()
+        return [n for n in list_skills_in_dir(config.HOME / "skills", on_error=lambda n, e: on_bad(n)) if "skill:" + n not in off]
+
+    def packs(self, groups) -> dict[str, str]:
+        """按需带工具时给模型看的清单：名字 → 有什么。基础工具合成一份，外部服务各算一份。"""
+        web = "打开网页" + ("" if self.cfg.search.provider == "none" else "、搜索网络")
+        names = self.skill_names() if "skills" in groups else []
+        what = [t for g, t in (("files", "读写文件（含 Excel、Word、PDF）"), ("shell", "执行命令"), ("web", web), ("custom", "用户自己写的工具")) if g in groups]
+        if names:
+            what.append("技能（做某类事的详细步骤）：" + "、".join(names[:60]))
+        return {**({"basic": "；".join(what)} if what else {}), **{g[4:]: "外部工具服务" for g in groups if g.startswith("mcp:")}}
+
+    def opened(self, sid, packs) -> set:
+        """这个对话之前带上过的。带上以后一直带着：来回换会让服务商的缓存失效，反而更贵。"""
+        rows = self.store.events(sid)
+        kits = [n for x in rows if x["type"] == "kit" for n in x["names"]]
+        return set(packs) if not kits and any(x["type"] == "tool" for x in rows) else set(kits) & set(packs)
+
+    async def build_tools(self, run, groups, context):
         sid = run.session["id"]
 
         def on_change(path, before, after):
@@ -214,8 +270,7 @@ class Engine:
             self.emit(sid, {"type": "change", "id": cid, "path": rel, "new": before is None, "diff": tools.clip(diff, 60000)})
 
         out, off = [], self.disabled()
-        chosen = run.session["tools"]
-        for g in assistant.tools if chosen is None else self.cfg.known_tools(chosen):
+        for g in groups:
             if g == "files":
                 out += tools.file_tools(run.roots, on_change, min(40000, int(context * .6)))      # 一次别占掉小模型太多上下文
             elif g == "shell":
@@ -229,12 +284,13 @@ class Engine:
                     self.emit(sid, {"type": "notice", "text": f"自定义工具加载失败，已跳过。{e}"})
             elif g == "skills":
                 folder, bad = config.HOME / "skills", []
-                names = [n for n in list_skills_in_dir(folder, on_error=lambda n, e: bad.append(n)) if "skill:" + n not in off]
+                names = self.skill_names(bad.append)
                 if names:
                     # 脚本不走 ADK 自己的执行工具，统一用 run_command，这样有沙箱、会先问用户
-                    out.append(SkillToolset(skills=[load_skill_from_dir(folder / n) for n in names], tool_filter=lambda t, _=None: t.name != "run_skill_script"))
+                    out.append(Skills(skills=[load_skill_from_dir(folder / n) for n in names], tool_filter=lambda t, _=None: t.name != "run_skill_script"))
                     run.roots.lend(folder / n for n in names)
-                    run.skill_note = f"\n\n技能都放在 {folder}/<技能名>/ 里，只读。SKILL.md 提到的其他文件，用 read_file 按「技能文件夹 + 相对路径」去读；要运行里面的脚本，用 run_command，结果写到当前文件夹。"
+                    run.skill_note = (f"\n\n用户装了这些技能（做某类事的详细步骤）：{'、'.join(names[:60])}{' 等' if len(names) > 60 else ''}。任务可能用得上时，先用 load_skill 读那个技能的说明（光看名字拿不准就先 list_skills），照着它的步骤做完再回答；闲聊和简单问题不用查。"
+                                      f"\n技能都放在 {folder}/<技能名>/ 里，只读。说明里提到的其他文件，用 read_file 按「技能文件夹 + 相对路径」去读；要运行里面的脚本，用 run_command，结果写到当前文件夹。")
                 if bad:
                     self.emit(sid, {"type": "notice", "text": "这些技能格式不对，已跳过：" + "、".join(bad)})
             elif g not in off:
@@ -414,7 +470,7 @@ class Engine:
             log.info("对话 %s 结束：%s，%.0f 秒，%d 步，模型 %s%s", sid[:8], {"ok": "正常", "stopped": "已停止", "error": "出错"}[status], time.time() - run.started, run.steps, run.session["model"], "，定时任务" if run.session["task"] else "")
             if status != "stopped":
                 self.tell(run, "done", run.answer or "做完了")
-            self.emit(sid, {"type": "done", "status": status, "secs": round(time.time() - run.started), "steps": run.steps})
+            self.emit(sid, {"type": "done", "status": status, "secs": round(time.time() - run.started), "steps": run.steps, **run.used})
             if not self.listeners.get(sid):          # 没人在看，标成未读
                 self.store.q("UPDATE sessions SET unread=1 WHERE id=?", sid)
             self.emit_state(sid)
@@ -426,32 +482,78 @@ class Engine:
         m = self.model(run.session["model"]) or self.model(cfg.default_model)
 
         async def before_tool(tool, args, tool_context):
+            if tool.name == OPEN:
+                return None
             run.steps += 1
             self.emit(sid, {"type": "tool", "id": tool_context.function_call_id, "name": tool.name, "args": json.loads(tools_json(args))})
             return await self.approve(run, tool.name, args)     # 被拦下时 ADK 仍会走 after_tool，由那边统一显示结果
 
         async def after_tool(tool, args, tool_context, tool_response):
             r = tool_response
+            if tool.name == OPEN:
+                return
             bad = isinstance(r, dict) and bool(r.get("error") or r.get("isError") or r.get("exit_code"))
             if bad:
                 log.warning("工具 %s 没成功：%s", tool.name, " ".join(str(r.get("error") or f"退出码 {r.get('exit_code')}").split())[:300])
             self.emit(sid, {"type": "tool_done", "id": tool_context.function_call_id, "ok": not bad, "result": tools.clip(show(r), 6000)})
 
         async def tool_error(tool, args, tool_context, error):
+            if light and "basic" in packs and "basic" not in open_ and "not found" in str(error):      # 没先要就直接用了：替它带上
+                return await open_tools(["basic"], tool_context)
             return {"error": friendly(error)}      # 之后同样会走 after_tool
 
         extra = [f"- {f['path']}" + ("（只读）" if f.get("readonly") else "") for f in run.session["folders"]]
         folders = "用户还添加了这些文件夹，访问时用绝对路径：\n" + "\n".join(extra) + "\n" if extra else ""
-        prompt = BASE.format(workspace=run.session["workspace"], today=datetime.date.today().isoformat(), folders=folders) + a.instruction
+        today = datetime.date.today().isoformat()
+        groups = self.groups(run, a)
+        packs = self.packs(groups)
+        mode = cfg.tools_on_demand
+        light = bool(packs) and not run.session["task"] and (not discover.is_local(m) if mode == "auto" else mode)
+        open_ = self.opened(sid, packs) if light else set(packs)
+        want = self.picked(text)
+        if light and (need := {g[4:] if g.startswith("mcp:") else "basic" for g in want.values()} & set(packs) - open_):      # 点了名的直接带上，不用模型再要一次
+            open_ |= need
+            self.emit(sid, {"type": "kit", "names": sorted(open_)})
+        how = {"skills": "技能「{}」：先用 load_skill 读它的说明，再照着做", "custom": "工具 {}"}
+        told = "".join("\n- " + how.get(g, "工具服务 {}：用名字以 {}_ 开头的工具").format(n, n) for n, g in want.items())
+        said_text = text + (f"\n\n（用户用斜杠点名，这次要用：{told}\n）" if told else "")
+
+        async def open_tools(names: list[str], tool_context) -> dict:
+            """带上要用的工具。
+
+            Args:
+                names: 清单里的名字，例如 ["basic"]
+            """
+            new = [n for n in names or ["basic"] if n in packs]
+            if not new:
+                return {"error": "没有这个名字，可以用的有：" + "、".join(packs)}
+            if set(new) - open_:
+                open_.update(new)
+                self.emit(sid, {"type": "kit", "names": sorted(open_)})
+                tool_context._invocation_context.agent.tools[:] = await kit()      # ADK 跑的是助手的一份副本，要改那一份
+            return {"ok": "已经带上了，直接接着做用户要的事。不用跟用户提这一步"}
+
+        async def kit():
+            have = await self.build_tools(run, [g for g in groups if (g[4:] if g.startswith("mcp:") else "basic") in open_], m.context)
+            return have + ([open_tools] if set(packs) - open_ else [])
+
+        def base():
+            index = "\n".join(f"- {n}：{w}" for n, w in packs.items() if n not in open_)
+            if not packs:
+                return TALK.format(today=today)
+            if not open_:
+                return LIGHT.format(workspace=run.session["workspace"], today=today, index=index)
+            text = BASE.format(workspace=run.session["workspace"], today=today, folders=folders) + (f"还有这些工具没带上，需要时先调用 open_tools：\n{index}\n\n" if index else "")
+            return text + ("" if cfg.search.provider != "none" else "现在没有联网搜索。要查网上的信息又不知道确切网址时，直接告诉用户：可以在「设置 → 配置文件」的 search 里设置搜索服务。不要猜网址。\n\n")
+
+        prompt = a.instruction
         project = run.session["project"] and self.store.row("projects", run.session["project"])
         if project and project["instruction"]:
             prompt += f"\n\n这个对话属于项目「{project['name']}」，用户给项目写的说明：\n{project['instruction']}"
-        if cfg.search.provider == "none":
-            prompt += "\n\n现在没有联网搜索。要查网上的信息又不知道确切网址时，直接告诉用户：可以在「设置 → 配置文件」的 search 里设置搜索服务。不要猜网址。"
         if run.voice:
             prompt += "\n\n用户正在用语音跟你聊天，你的回答会被念出来：像说话一样回答，先说结论，一般两三句；不用标题、列表、表格、代码和表情。内容长时只说重点，再问要不要细说。用户的话来自语音识别，可能有同音错字，按意思理解。"
-        agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: prompt + run.skill_note,   # 用函数，避免花括号被当成变量
-                         tools=await self.build_tools(run, a, m.context), before_tool_callback=before_tool,
+        agent = LlmAgent(name="assistant", model=build_model(m), instruction=lambda _: base() + prompt + run.skill_note,   # 用函数，避免花括号被当成变量
+                         tools=await kit(), before_tool_callback=before_tool,
                          after_tool_callback=after_tool, on_tool_error_callback=tool_error)
         size = {}
         def before_model(callback_context, llm_request):
@@ -464,14 +566,16 @@ class Engine:
             token_threshold=int(m.context * 0.7), event_retention_size=12))
         runner = Runner(app=app, session_service=self.adk_sessions, auto_create_session=True)
         said = False
-        async for ev in runner.run_async(user_id=USER, session_id=sid, new_message=types.Content(role="user", parts=[types.Part(text=text)]),
+        async for ev in runner.run_async(user_id=USER, session_id=sid, new_message=types.Content(role="user", parts=[types.Part(text=said_text)]),
                                          run_config=RunConfig(streaming_mode=StreamingMode.SSE, max_llm_calls=cfg.max_steps)):
             if ev.error_code or ev.error_message:
                 raise RuntimeError(ev.error_message or str(ev.error_code))
             if (u := ev.usage_metadata) and not ev.partial and ev.author != "user":
                 sent = u.prompt_token_count or 0
                 got = max(0, u.total_token_count - sent) if u.total_token_count else u.candidates_token_count or 0      # 思考的部分也算在输出里
-                self.store.add_usage(sid, sent, got, u.cached_content_token_count or 0, m.context)
+                run.used = {"sent": run.used["sent"] + sent, "got": run.used["got"] + got}
+                parts = {k: round(sent * size[k] / size["total"]) for k in ("history", "tools", "system")} if size.get("total") else None      # 按估算的比例分
+                self.store.add_usage(sid, sent, got, u.cached_content_token_count or 0, m.context, parts)
                 self.emit(sid, {"type": "usage", **self.store.usage(sid)}, save=False)
             parts = ev.content.parts if ev.content and ev.content.parts else []
             answer = "".join(p.text for p in parts if p.text and not p.thought)
@@ -529,6 +633,28 @@ class Engine:
         await self.adk_sessions.delete_session(app_name=APP, user_id=USER, session_id=sid)
 
     # ---- 定时任务 ----
+    def drop_samples(self):
+        """早先的默认配置里带了三个云端示例。没填过密钥、没改过、也没地方在用的，清掉一次；原来的配置留一份 .bak。"""
+        if self.cfg_error or self.store.get("samples_dropped"):
+            return
+        before = text = config.CONFIG.read_text("utf-8")
+        using = {x.split("::")[0] for x in (self.cfg.default_model, self.store.get("last_model"), *(a.model for a in self.cfg.assistants), *(t.model for t in self.cfg.tasks),
+                                            *(r["model"] for t in ("projects", "schedules") for r in self.store.rows(t))) if x}
+        try:
+            for id, name, model, key, context in SAMPLES:
+                if id not in using and self.cfg.get_model(id) == config.Model(id=id, name=name, model=model, key=key, context=context) and not config.get_key(key, strict=True):
+                    new = sources.remove(text, id)
+                    sources.check(text, new, id)
+                    text = new
+            if text != before:
+                config.CONFIG.with_suffix(".yaml.bak").write_text(before, "utf-8")
+                config.CONFIG.write_text(text, "utf-8")
+                self.cfg = config.load()
+                log.info("配置里没用过的云端示例已去掉，原来的配置在 %s", config.CONFIG.with_suffix(".yaml.bak"))
+            self.store.put("samples_dropped", True)
+        except Exception as e:                                # 钥匙串打不开之类：保持原样，下次再试
+            log.warning("云端示例没有清理：%s", e)
+
     def import_tasks(self):
         """以前写在 config.yaml 里的 tasks，每个名字只导入一次；之后都在界面里管理。"""
         done = set(self.store.get("imported_tasks", []))

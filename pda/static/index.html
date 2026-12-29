@@ -15,15 +15,16 @@
   <header>
     <button id="menu" class="ghost" aria-label="显示或隐藏侧栏">☰</button>
     <div class="ttl"><b id="title">新对话</b><button id="ws" class="ghost path" title="当前文件夹"></button></div>
+    <div class="dtop" hidden><div id="boards"></div><span class="sp"></span><button id="panelfrost" class="ghost" hidden></button><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div>
     <button id="showterm" class="ghost" title="打开或收起终端（⌃`）" hidden>终端</button>
     <button id="showchanges" class="ghost" hidden>改动 <span id="nchg"></span></button>
     <button id="showpanel" class="ghost" aria-label="打开或收起右侧面板" title="文件和改动（⌘⇧E）"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2.5"/><path d="M11 3v12"/></svg></button>
   </header>
   <div class="body">
-    <section id="dash" aria-label="看板" hidden><div class="dtop"><div id="boards"></div><span class="sp"></span><button id="panelfrost" class="ghost" hidden></button><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div><div id="grid"></div></section>
+    <section id="dash" aria-label="看板" hidden><div id="grid"></div></section>
     <div class="col"><div id="find" role="search" hidden><input id="findq" type="text" placeholder="在对话里查找" aria-label="在对话里查找" spellcheck="false"><span id="findn" role="status"></span><button class="ghost" id="findprev" aria-label="上一个" title="上一个（⇧ 回车）">↑</button><button class="ghost" id="findnext" aria-label="下一个" title="下一个（回车）">↓</button><button class="ghost" id="findclose" aria-label="关闭查找" title="关闭（Esc）">✕</button></div><section id="chat"><div id="log" aria-live="polite"></div></section>
   <footer><div id="vbar" role="status" hidden><span class="orb"></span><span id="vtext"></span><button id="vcut" title="空格">打断</button><button id="vend">结束</button></div><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
-    <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
+    <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件，打 / 用技能" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
     <div id="chips"></div>
     <div class="row"><button id="addbtn" class="ghost" popovertarget="addpop" aria-label="文件夹和工具" title="添加文件夹、选择工具">＋</button><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span id="usage" role="img" hidden></span><span class="sp"></span>
       <button id="dictate" class="ghost vb" aria-label="听写" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg></button><button id="talk" class="ghost vb" aria-label="语音聊天" aria-pressed="false" title="语音聊天：说完自动答，念出来"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8.5v3M6.5 5.5v9M10 3v14M13.5 6.5v7M17 8.5v3"/></svg></button><button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
