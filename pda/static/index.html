@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="models.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"></div>
@@ -25,27 +25,26 @@
   <footer><div id="vbar" role="status" hidden><span class="orb"></span><span id="vtext"></span><button id="vcut" title="空格">打断</button><button id="vend">结束</button></div><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
     <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
     <div id="chips"></div>
-    <div class="row"><button id="addbtn" class="ghost" popovertarget="addpop" aria-label="文件夹和工具" title="添加文件夹、选择工具">＋</button><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span class="sp"></span>
+    <div class="row"><button id="addbtn" class="ghost" popovertarget="addpop" aria-label="文件夹和工具" title="添加文件夹、选择工具">＋</button><select id="assistant" aria-label="助手"></select><select id="model" aria-label="模型"></select><span id="usage" role="img" hidden></span><span class="sp"></span>
       <button id="dictate" class="ghost vb" aria-label="听写" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg></button><button id="talk" class="ghost vb" aria-label="语音聊天" aria-pressed="false" title="语音聊天：说完自动答，念出来"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8.5v3M6.5 5.5v9M10 3v14M13.5 6.5v7M17 8.5v3"/></svg></button><button id="stop" hidden>停止</button><button id="send" class="pri">发送</button></div>
   </div></footer></div>
     <aside id="panel" aria-label="文件和改动" hidden><div id="pgrip"></div>
       <div class="tbar"><div id="ptabs"></div><span class="sp"></span><button id="pmax" class="ghost" aria-label="放大或还原面板" title="放大 / 还原">⤢</button></div>
-      <div id="pfiles" class="pv"><div class="fbar"><input id="fq" class="filter" placeholder="搜索文件名" aria-label="搜索文件名"><button id="pselect" class="ghost" hidden>选择</button><button id="prefresh" class="ghost" aria-label="刷新" title="刷新">↻</button><button id="padd" title="让助手也能访问另一个文件夹">＋ 文件夹</button></div><div id="tree"></div></div>
-      <div id="selbar" hidden><span id="selnum" role="status"></span><span class="sp"></span><button id="selall">全选</button><button id="selref">引用</button><button id="seldel">删除</button><button id="selend" class="ghost">完成</button></div>
+      <div id="pfiles" class="pv"><div class="fbar"><input id="fq" class="filter" placeholder="搜索文件名" aria-label="搜索文件名"><button id="prefresh" class="ghost" aria-label="刷新" title="刷新">↻</button><button id="padd" title="让助手也能访问另一个文件夹">＋ 文件夹</button></div><div id="selbar" hidden><span id="selnum" role="status"></span><span class="sp"></span><button id="selall">全选</button><button id="selref">引用</button><button id="seldel">删除</button><button id="selend" class="ghost">取消选择</button></div><div id="tree"></div><p class="note pad" id="treehint"></p></div>
       <div id="pchanges" class="pv" hidden><div id="chglist"></div><p class="note">这里列出助手直接改的文件。命令造成的改动请用 git 查看。</p></div>
       <div id="pdoc" hidden></div>
     </aside>
   </div>
   <section id="term" aria-label="终端" hidden>
     <div id="tgrip"></div>
-    <div id="tviews"></div><button id="thide" class="ghost" aria-label="收起终端" title="收起，里面的程序继续跑">⌄</button>
+    <div id="tviews"></div><button id="tmax" class="ghost" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"></svg></button><button id="thide" class="ghost" aria-label="收起终端" title="收起，里面的程序继续跑">⌄</button>
   </section>
 </main>
 <dialog id="dlg" aria-label="设置">
   <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="lang">语言 Language</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button><button data-page="logs">日志</button></nav>
   <div id="setmain"><header><div><h2 id="settitle"></h2><p class="note" id="setnote"></p></div><button class="ghost" id="dclose" aria-label="关闭">✕</button></header>
     <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div><div id="abhub" hidden></div></section>
-    <section data-page="models" hidden><div id="sources"></div></section>
+    <section data-page="models" hidden><div class="srctop"><button id="srcadd" class="pri">添加模型服务</button></div><div id="sources"></div></section>
     <section data-page="keys" hidden><div id="keys"></div></section>
     <section data-page="app" hidden><div id="ablist"></div></section>
     <section data-page="lang" hidden><div id="langset"></div></section>
@@ -59,6 +58,16 @@
 <div id="addpop" popover></div><div id="menupop" popover></div>
 <dialog id="redo" class="small" aria-labelledby="redot"><h3 id="redot"></h3><p class="note" id="redon"></p><div class="row end wrap"><button id="redono">取消</button><button id="redogo"></button><button id="redoundo" class="pri">撤销改动，重新来</button></div></dialog>
 <dialog id="skilldlg" aria-labelledby="skillt"><header><div><h2 id="skillt"></h2><p class="note" id="skilln"></p></div><button class="ghost" id="skillx" aria-label="关闭">✕</button></header><p id="skillw"></p><div id="skillb" tabindex="0"></div><div class="row" id="skillf"></div></dialog>
+<dialog id="srcdlg" class="form"><form autocomplete="off"><h2 id="mdt"></h2>
+  <div class="chips" id="mdkinds" role="group" aria-label="哪种服务"></div>
+  <label>显示的名字<input id="mdname" class="field" maxlength="60"></label>
+  <label id="mdbasel">地址<input id="mdbase" class="field" maxlength="500" spellcheck="false"></label>
+  <label id="mdkeyl">密钥（只存在系统钥匙串）<input id="mdkey" class="field" type="password" maxlength="1000" autocomplete="new-password"></label>
+  <p class="msg bad" id="mdwarn" hidden>这个地址不是 https，密钥和对话会明文传输。</p><p class="note" id="mdhint"></p>
+  <div class="line"><button type="button" id="mdprobe">检测</button><span id="mdmsg" class="msg" role="status"></span></div>
+  <div class="two"><label>用哪个模型<input id="mdmodel" class="field" list="mdlist" maxlength="200" spellcheck="false" placeholder="检测后可以直接选"><datalist id="mdlist"></datalist></label><label>上下文长度<input id="mdctx" class="field" type="number" min="4096" step="1"></label></div>
+  <p class="note" id="mdnote"></p><label class="chk"><input type="checkbox" id="mduse"> 新对话默认用它</label>
+  <div class="row end"><button type="button" id="mddel" class="ghost bad">删除</button><span class="sp"></span><button type="button" id="mdno">取消</button><button class="pri" id="mdok">保存</button></div></form></dialog>
 <dialog id="ask1" class="small"><form><h3 id="ask1t"></h3><input id="ask1v" class="field" maxlength="80" aria-labelledby="ask1t"><div class="row end"><button type="button" id="ask1no">取消</button><button class="pri">确定</button></div></form></dialog>
 <dialog id="projdlg" class="form"><h2 id="projt"></h2>
   <label>名字<input id="pname" class="field" maxlength="80"></label>

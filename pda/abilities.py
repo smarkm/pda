@@ -27,7 +27,7 @@ APP = [
     ("技能仓库", "添加 GitHub 仓库或本机文件夹，搜索、看内容、安装技能", "设置 → 能力 → 技能"),
     ("日志", "看出了什么问题，可以只看警告和错误、搜索、复制", "设置 → 日志"),
     ("系统通知", "做完或等你确认时提醒，点一下回到那个对话", "设置 → 通知"),
-    ("终端", "你自己用的终端，助手碰不到。把标签拖到边上可以左右、上下分屏", "⌃`，分屏 ⌘D / ⇧⌘D"),
+    ("终端", "你自己用的终端，助手碰不到。把标签拖到边上可以左右、上下分屏；可以铺满整个窗口", "⌃`，分屏 ⌘D / ⇧⌘D，铺满 ⇧⌘↩"),
     ("文件夹和工具", "给单个对话加文件夹、开关工具", "输入框左下的 ＋"),
     ("切换模型", "对话中途也能换；连不上的会变灰", "输入框下的模型菜单"),
 ]
@@ -51,7 +51,7 @@ def listing(c: config.Config, off=()) -> dict:
         broken = ""
         if name == "执行命令":
             boxed, broken = c.shell.sandbox, tools.sandbox_problem() if c.shell.sandbox else ""
-            what = ("只能改当前文件夹、你加的可写文件夹和临时目录" if boxed else "没有写入限制") + ("，不能联网" if boxed and not c.shell.network else "") + f"。最长 {c.shell.timeout} 秒"
+            what = ("只能改当前文件夹、你加的可写文件夹和临时目录" if boxed else "没有写入限制") + ("，不能联网" if boxed and not c.shell.network else "") + f"。最长 {c.shell.timeout} 秒" + ("。只读取、分析或只写 .tmp 的命令不用确认，在断网的更严的沙箱里跑" if boxed and c.shell.safe else "")
         if name == "搜索网络":
             p = c.search.provider
             what = "" if p == "none" else f"用 {tools.ENGINES[p]}"

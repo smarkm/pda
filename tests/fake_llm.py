@@ -53,6 +53,9 @@ class H(BaseHTTPRequestHandler):
             self.send_header("content-type", "text/event-stream"); self.end_headers()
             for d, f in [*((d, None) for d in deltas), ({}, fin)]:
                 self.wfile.write(f"data: {json.dumps({**base, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': d, 'finish_reason': f}]})}\n\n".encode())
+            if (body.get("stream_options") or {}).get("include_usage"):
+                use = {"prompt_tokens": 1000 + len(requests), "completion_tokens": 20, "total_tokens": 1020 + len(requests), "prompt_tokens_details": {"cached_tokens": 400}}
+                self.wfile.write(f"data: {json.dumps({**base, 'object': 'chat.completion.chunk', 'choices': [], 'usage': use})}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             msg = {"role": "assistant", "content": step if isinstance(step, str) else None}

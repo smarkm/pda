@@ -32,18 +32,20 @@
   const act = (icon, label, f) => { const b = el('button', 'ghost act', icon); b.title = label; b.setAttribute('aria-label', label); b.onclick = e => { e.stopPropagation(); f(); }; return b; };
   const actions = (root, path) => { const s = el('span', 'acts'); s.append(act('@', $t('引用到对话'), () => quote(root, path))); if (desk) s.append(act('↗', $t('在访达中显示'), () => desk.reveal(abs(root, path)))); return s; };
 
-  // ---- 多选 ----
-  const picked = new Map(); let picking = false, anchor = null;      // 键 → {root, path, dir}
+  // ---- 选择：和访达一样，单击选中，Shift 连选，⌘（其他系统 Ctrl）加选；双击或小图标打开 ----
+  const picked = new Map(), MAC = /Mac/.test(navigator.platform); let anchor = null;      // 键 → {root, path, dir}
   const shown = () => [...tree.querySelectorAll('.frow[data-key]')].filter(r => r.offsetParent);
   function paintPick() {
-    tree.classList.toggle('picking', picking); $('#selbar').hidden = !picking || active !== 'files'; $('#pselect').hidden = !desk || picking;
-    for (const r of tree.querySelectorAll('.frow[data-key]')) { const on = picked.has(r.dataset.key); r.classList.toggle('sel', on); const c = r.querySelector('.pick'); if (c) c.checked = on; }
-    $('#selnum').textContent = picked.size ? $t`已选 ${picked.size} 个` : $t('点文件来选，Shift 连选'); for (const b of ['#selref', '#seldel']) $(b).disabled = !picked.size;
+    // 选中后，操作按钮就出现在搜索框那一行，离文件最近；高度一样，下面的列表不会跳
+    $('#selbar').hidden = !picked.size; $('#pfiles .fbar').hidden = !!picked.size; $('#seldel').hidden = !desk; $('#treehint').textContent = $t`双击打开，Shift 连选，${MAC ? '⌘' : 'Ctrl'} 加选，右键更多操作`;
+    for (const r of tree.querySelectorAll('.frow[data-key]')) { const on = picked.has(r.dataset.key); r.classList.toggle('sel', on); r.setAttribute('aria-selected', String(on)); }
+    $('#selnum').textContent = $t`已选 ${picked.size} 个`;
   }
-  function setPicking(on) { picking = on; if (!on) { picked.clear(); anchor = null; } paintPick(); }
-  function pick(r, range) {
-    const rows = shown(), i = rows.indexOf(r), from = range && anchor ? rows.findIndex(x => x.dataset.key === anchor) : -1, put = x => picked.set(x.dataset.key, x.item);
-    if (from >= 0) rows.slice(Math.min(i, from), Math.max(i, from) + 1).forEach(put); else { picked.has(r.dataset.key) ? picked.delete(r.dataset.key) : put(r); anchor = r.dataset.key; }
+  function clearPick() { picked.clear(); anchor = null; paintPick(); }
+  function pick(r, how) {
+    const rows = shown(), i = rows.indexOf(r), from = how === 'range' ? rows.findIndex(x => x.dataset.key === anchor) : -1, put = x => picked.set(x.dataset.key, x.item);
+    if (from >= 0) { picked.clear(); rows.slice(Math.min(i, from), Math.max(i, from) + 1).forEach(put); }
+    else { if (how !== 'add') picked.clear(); how === 'add' && picked.has(r.dataset.key) ? picked.delete(r.dataset.key) : put(r); anchor = r.dataset.key; }
     paintPick();
   }
   // 选了文件夹又选了里面的文件，只留文件夹
@@ -55,8 +57,18 @@
     const failed = await desk.trash(list.map(x => abs(x.root, x.path))), bad = new Set(failed.map(f => f.path));
     const gone = list.filter(x => !bad.has(abs(x.root, x.path)));
     for (let i = docs.length; i--;) if (gone.some(x => x.root === docs[i].root && (docs[i].path === x.path || docs[i].path.startsWith(x.path + '/')))) docs.splice(i, 1);
-    setPicking(false); $('#fq').value = ''; drawTabs(); window.mention?.stale(); drawTree();
+    clearPick(); $('#fq').value = ''; drawTabs(); window.mention?.stale(); drawTree();
     toast(failed.length ? $t`${failed.length} 项没删掉：${failed[0].error}` : $t`已把 ${gone.length} 项移到废纸篓`);
+  }
+
+  // 右键菜单：点在没选中的文件上，先选中它
+  function menu(e, r) {
+    e.preventDefault(); if (!picked.has(r.dataset.key)) pick(r);
+    const pop = $('#menupop'), one = picked.size === 1, x = r.item, add = (name, f, cls) => { const b = el('button', cls || '', name); b.onclick = () => { pop.hidePopover(); f(); }; pop.append(b); };
+    pop.replaceChildren(); if (one) add(x.dir ? $t('展开或收起') : $t('打开'), r.open);
+    add($t('引用到对话'), () => $('#selref').click()); if (one && desk) add($t('在访达中显示'), () => desk.reveal(abs(x.root, x.path)));
+    if (desk) add(one ? $t('移到废纸篓…') : $t`把 ${picked.size} 项移到废纸篓…`, guard(removePicked), 'bad');
+    pop.showPopover(); const w = pop.getBoundingClientRect(); pop.style.left = Math.min(e.clientX, innerWidth - w.width - 8) + 'px'; pop.style.top = Math.min(e.clientY, innerHeight - w.height - 8) + 'px';
   }
 
   async function fill(box, root, path) {
@@ -71,17 +83,19 @@
     const w = el('div'), r = el('div', 'frow'), b = el('button', 'fname'), key = root + '\0' + path;
     b.append(el('span', 'tw', dir ? '›' : ''), el('span', 'fl', name)); b.title = path; const acts = actions(root, path);
     if (path === '.tmp') { w.className = 'scratch'; b.title = $t('助手的临时脚本和中间数据，不会进 git'); acts.append(act($t('清空'), $t('清空临时文件'), guard(async () => { if (!confirm($t('清空 .tmp 里的临时文件？'))) return; await api('POST', '/fs/clear-scratch', { text: root }); drawTree(); }))); }
-    if (desk) {
-      const c = el('input', 'pick'); c.type = 'checkbox'; c.setAttribute('aria-label', $t('选择 ') + name); c.onclick = e => { e.stopPropagation(); pick(r, e.shiftKey); }; r.append(c);
-      r.dataset.key = key; r.item = { root, path, dir }; if (picked.has(key)) { r.classList.add('sel'); c.checked = true; }
-      // ⌘ 点击直接进入多选；多选时点文件是选中，点文件夹前的箭头仍是展开
-      r.addEventListener('click', e => { if (!(picking || e.metaKey) || e.target === c || e.target.closest('.acts') || (dir && e.target.classList.contains('tw'))) return; e.preventDefault(); e.stopPropagation(); if (!picking) { picking = true; } pick(r, e.shiftKey); }, true);
-    }
+    r.dataset.key = key; r.item = { root, path, dir }; if (picked.has(key)) r.classList.add('sel');
+    r.addEventListener('click', e => {
+      if (e.target.closest('.acts') || (dir && e.target.classList.contains('tw'))) return;
+      if (e.detail === 0) return r.open();                       // 键盘上按回车
+      pick(r, e.shiftKey ? 'range' : (MAC ? e.metaKey : e.ctrlKey) ? 'add' : ''); b.focus({ preventScroll: true });
+    });
+    r.addEventListener('contextmenu', e => menu(e, r));
+    r.addEventListener('dblclick', e => { if (!e.target.closest('.acts') && !(dir && e.target.classList.contains('tw')) && !e.shiftKey && !e.metaKey && !e.ctrlKey) r.open(); });
     r.append(b, acts); w.append(r);
-    if (!dir) { b.onclick = () => openDoc(root, path); return w; }
+    if (!dir) { r.open = () => openDoc(root, path); const o = act('', $t('打开'), r.open); o.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.4"/></svg>'; acts.prepend(o); return w; }
     const kids = el('div', 'kids'); w.append(kids);
     const set = on => { b.setAttribute('aria-expanded', on); kids.hidden = !on; if (on) { openDirs.add(key); fill(kids, root, path); } else openDirs.delete(key); };
-    b.onclick = () => set(kids.hidden); set(openDirs.has(key)); return w;
+    r.open = () => set(kids.hidden); r.set = set; b.firstChild.onclick = r.open; set(openDirs.has(key)); return w;
   }
   function drawTree() {
     if (panel.hidden || active !== 'files' || $('#fq').value.trim()) return;
@@ -159,14 +173,22 @@
 
   window.files = {
     show, drawTabs, ref, opened: () => docs.map(d => d.root + '\0' + d.path),
-    setupChanged() { setPicking(false); chips(); const ok = new Set(roots().map(r => r.path)); for (let i = docs.length; i--;) if (!ok.has(docs[i].root)) docs.splice(i, 1); if (typeof active !== 'string' && !docs.includes(active)) active = 'files'; if (!panel.hidden) select(active); else drawTabs(); },
+    setupChanged() { clearPick(); chips(); const ok = new Set(roots().map(r => r.path)); for (let i = docs.length; i--;) if (!ok.has(docs[i].root)) docs.splice(i, 1); if (typeof active !== 'string' && !docs.includes(active)) active = 'files'; if (!panel.hidden) select(active); else drawTabs(); },
     refresh() { window.mention?.stale(); if (panel.hidden) return; if (active === 'files') drawTree(); else if (typeof active !== 'string') drawDoc(active); },
   };
   $('#showpanel').onclick = toggle; $('#padd').onclick = addFolder; $('#prefresh').onclick = () => { $('#fq').value = ''; drawTree(); };
-  $('#pselect').onclick = () => setPicking(true); $('#selend').onclick = () => setPicking(false); $('#seldel').onclick = guard(removePicked);
+  $('#selend').onclick = clearPick; $('#seldel').onclick = guard(removePicked);
   $('#selall').onclick = () => { for (const r of shown()) if (r.item.path !== '.tmp') picked.set(r.dataset.key, r.item); paintPick(); };
-  $('#selref').onclick = () => { const t = chosen(); setPicking(false); for (const x of t) quote(x.root, x.path); };
-  $('#pfiles').addEventListener('keydown', e => { if (!picking) return; if (e.key === 'Escape') { e.preventDefault(); setPicking(false); } else if (e.key === 'Backspace' && e.metaKey) { e.preventDefault(); guard(removePicked)(); } });
+  $('#selref').onclick = () => { const t = chosen(); clearPick(); for (const x of t) quote(x.root, x.path); };
+  $('#pfiles').addEventListener('click', e => { if (picked.size && !e.target.closest('.frow, .fbar, #selbar')) clearPick(); });
+  tree.addEventListener('keydown', e => {
+    const r = e.target.closest('.frow[data-key]'), cmd = MAC ? e.metaKey : e.ctrlKey, stop = () => { e.preventDefault(); e.stopPropagation(); };
+    if (e.key === 'Escape' && picked.size) { stop(); clearPick(); }
+    else if (cmd && e.key === 'a') { stop(); $('#selall').click(); }
+    else if (picked.size && desk && (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey))) { stop(); guard(removePicked)(); }
+    else if (r && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const rows = shown(), n = rows[rows.indexOf(r) + (e.key === 'ArrowDown' ? 1 : -1)]; if (n) { stop(); pick(n, e.shiftKey ? 'range' : ''); n.querySelector('.fname').focus(); } }
+    else if (r?.set && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { stop(); r.set(e.key === 'ArrowRight'); }
+  });
   $('#pmax').onclick = () => panel.classList.toggle('max');
   const setW = w => { panel.style.width = Math.min(Math.max(w, 280), innerWidth - 420) + 'px'; };
   $('#pgrip').onpointerdown = e => { e.preventDefault(); const g = e.target, x = e.clientX, w = panel.offsetWidth; g.setPointerCapture(e.pointerId); g.onpointermove = m => setW(w + x - m.clientX); g.onpointerup = () => { g.onpointermove = g.onpointerup = null; sessionStorage.panelW = panel.offsetWidth; }; };

@@ -30,7 +30,7 @@ button,.btn{font:inherit;color:inherit;cursor:pointer}.btn{display:inline-flex;a
 .face{width:min(100%,430px);display:block;overflow:visible;cursor:pointer;margin-bottom:-34px;transition:rotate .5s cubic-bezier(.3,1.6,.5,1)}
 .face g,.face path{transform-box:fill-box;transform-origin:center}.eye,.mouth{transition:transform .35s cubic-bezier(.3,1.5,.5,1)}.look{transition:transform .12s linear}
 .face .stroke{fill:none;stroke:var(--ink);stroke-width:66;stroke-linecap:round;stroke-linejoin:round}.mouth{transition:transform .35s cubic-bezier(.3,1.5,.5,1),fill .3s!important}
-.blink .eye{transform:scaleY(.12);transition-duration:.08s}
+.roam .look{transition:transform .55s cubic-bezier(.4,1.3,.5,1)}.face.wink .eye.a{transform:scaleY(.12);transition-duration:.14s}.face.blink .eye.eye{transform:scaleY(.12);transition-duration:.08s}
 [data-mood=think] .mouth{transform:scaleX(.42) translateX(60px)}
 [data-mood=ask]{rotate:-5deg}[data-mood=ask] .mouth{transform:scale(.5)}[data-mood=ask] .eye.a{transform:scale(1.14)}
 [data-mood=yes]{rotate:3deg}[data-mood=yes] .mouth{transform:translateY(-22px) scale(1.12);fill:var(--lilac)!important}[data-mood=yes] .eye{transform:scaleY(.72)}
@@ -163,7 +163,8 @@ footer{background:var(--ink);color:var(--white)}footer .w{display:flex;flex-wrap
   // ---- 脸：眼睛跟着指针，隔一会儿眨一下 ----
   const faces = $$('.face'), face = $('#face'), mood = m => face.dataset.mood = m;
   const look = (x, y) => faces.forEach(f => f.querySelectorAll('.look').forEach(g => { const r = g.getBoundingClientRect(), dx = x - r.left - r.width / 2, dy = y - r.top - r.height / 2, d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 260) * 30; g.style.transform = `translate(${dx / d * k}px,${dy / d * k}px)`; }));
-  addEventListener('pointermove', e => look(e.clientX, e.clientY), { passive: true });
+  let moved = -1e9; const roam = on => faces.forEach(f => f.classList.toggle('roam', on));
+  addEventListener('pointermove', e => { moved = performance.now(); roam(false); look(e.clientX, e.clientY); }, { passive: true });
   if (!calm) setInterval(() => { faces.forEach(f => f.classList.add('blink')); setTimeout(() => faces.forEach(f => f.classList.remove('blink')), 130); }, 4200);
 
   // ---- 首屏的小演示 ----
@@ -171,19 +172,24 @@ footer{background:var(--ink);color:var(--white)}footer .w{display:flex;flex-wrap
   const wait = ms => new Promise(r => setTimeout(r, calm ? 0 : ms));
   async function play() {
     const me = ++run, ok = () => me === run; chat.replaceChildren(el('div', 'me', T('把三家的报价合成一张对比表', 'Put the three quotes into one table')));
-    mood('think'); await wait(1100); if (!ok()) return;
+    face.dataset.hold = ''; mood('think'); await wait(1100); if (!ok()) return;
     chat.append(el('div', 'did', T('读了 3 个文件', 'Read 3 files'))); await wait(900); if (!ok()) return;
     const a = el('div', 'ask'), row = el('div'), yes = el('button', 'btn fill', T('允许', 'Allow')), no = el('button', 'btn', T('拒绝', 'Deny'));
     yes.type = no.type = 'button'; a.append(el('b', '', T('要写入「对比.md」吗？', 'Write to comparison.md?')), el('pre', '', T('+ 瓷砖  2080  1880  2320\n+ 橱柜  2600  2900  2450\n+ 合计  4680  4780  4770', '+ Tiles     2080  1880  2320\n+ Cabinets  2600  2900  2450\n+ Total     4680  4780  4770')), row); row.append(yes, no); chat.append(a); mood('ask');
     const again = () => { const b = el('button', 'again', T('再来一次', 'Play again')); b.type = 'button'; b.onclick = play; chat.append(b); };
     yes.onclick = () => {
-      mood('yes'); a.remove(); const t = el('table'), rows = T([['', 'A 家', 'B 家', 'C 家'], ['瓷砖', 2080, 1880, 2320], ['橱柜', 2600, 2900, 2450], ['合计', 4680, 4780, 4770]], [['', 'North', 'Harbor', 'Cedar'], ['Tiles', 2080, 1880, 2320], ['Cabinets', 2600, 2900, 2450], ['Total', 4680, 4780, 4770]]);
+      face.dataset.hold = '1'; mood('yes'); a.remove(); const t = el('table'), rows = T([['', 'A 家', 'B 家', 'C 家'], ['瓷砖', 2080, 1880, 2320], ['橱柜', 2600, 2900, 2450], ['合计', 4680, 4780, 4770]], [['', 'North', 'Harbor', 'Cedar'], ['Tiles', 2080, 1880, 2320], ['Cabinets', 2600, 2900, 2450], ['Total', 4680, 4780, 4770]]);
       rows.forEach((r, i) => { const tr = el('tr'); r.forEach((c, j) => tr.append(el(i ? 'td' : 'th', i === 3 && j === 1 ? 'best' : '', c))); t.append(tr); });
       chat.append(el('div', '', T('写好了。A 家最便宜。', 'Done. North is the cheapest.')), t); again();
     };
     no.onclick = () => { mood('no'); a.remove(); chat.append(el('div', '', T('好，没有写任何文件。你想怎么改，告诉我。', "OK, nothing was written. Tell me what you'd like instead."))); again(); };
   }
-  face.onclick = () => { const m = face.dataset.mood; mood('yes'); setTimeout(() => { if (face.dataset.mood === 'yes' && m !== 'yes') mood(m); }, 700); };
+  const grin = ms => { const m = face.dataset.mood; if (m === 'yes') return; mood('yes'); setTimeout(() => { if (face.dataset.mood === 'yes' && face.dataset.hold !== '1') mood(m); }, ms); };
+  face.onclick = () => grin(700);
+  // 没人动鼠标时自己玩：四处看、咧嘴笑、眨单眼。「允许」不会自动点，那是留给访客的
+  const at = (fx, fy) => { const b = face.getBoundingClientRect(); look(b.left + b.width * fx, b.top + b.height * fy); };
+  const ACTS = [() => at(-.6, .3), () => at(1.5, .1), () => { at(.5, .45); grin(1500); }, () => at(.3, 1.5), () => at(1.3, .9), () => { at(.5, .4); face.classList.add('wink'); setTimeout(() => face.classList.remove('wink'), 650); }];
+  let act = 0; if (!calm) setInterval(() => { if (document.hidden || performance.now() - moved < 2500) return; roam(true); ACTS[act++ % ACTS.length](); }, 1700);
 
   // ---- 截图 ----
   const SHOTS = [['chat', '对话', 'Chat', '它先读完三份报价，把要写的内容给你看，等你点头。', 'It read three quotes, shows what it is about to write, and waits for your OK.'],

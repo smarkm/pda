@@ -21,7 +21,7 @@ def run(fn, tmp_path, **override):
         c = yaml.safe_load((Path(config.__file__).parent / "default_config.yaml").read_text())
         c["models"] = [{"id": "local", "name": "假模型", "model": "openai/fake", "api_base": URL}]
         c["assistants"][0]["tools"] = ["files", "shell", "custom", "skills"]
-        c["workspace"] = str(tmp_path / "ws")
+        c["workspace"] = str(tmp_path / "ws"); c["shell"]["safe"] = False      # 大多数测试要看确认的过程
         c.update(override)
         config.CONFIG.write_text(yaml.safe_dump(c, allow_unicode=True, sort_keys=False))
         e = Engine()
@@ -806,7 +806,48 @@ def test_linux_sandbox(tmp_path, monkeypatch):
         monkeypatch.setattr(tools.shutil, "which", lambda n: None); tools._ready.clear()
         assert "apt install bubblewrap" in sh("echo 不该执行 > no.txt")["error"] and not (ws / "no.txt").exists()
     finally:
-        tools._ready.clear(); import shutil; shutil.rmtree(home, ignore_errors=True)
+        [f.unlink() for f in config.HOME.glob("app.db*")]; tools._ready.clear(); import shutil; shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or bool(tools.sandbox_problem()), reason="需要 Linux 和 bubblewrap")
+def test_safe_mode(tmp_path, monkeypatch):
+    """不联网、不改用户文件的命令不用问；出了这个范围才问，问之前什么都没动过。"""
+    from pda import safe
+    (tmp_path / "报表.csv").write_text("a,b\n1,2\n"); (tmp_path / ".env").write_text("K=TOPSECRET"); (tmp_path / "旧.txt").write_text("原样")
+    out = Path(tempfile.mkdtemp()); (out / "私人").write_text("PRIVATE")
+    async def go(e, sid):
+        cmd = lambda c: call("run_command", command=c)
+        ev, asked = await turn(e, sid, call("write_file", path=".tmp/a.py", content="import pandas as pd; d = pd.read_csv('报表.csv'); d.to_json('.tmp/d.json'); print(d.b.sum())"), cmd('"$DATA_PYTHON" .tmp/a.py && cat .tmp/d.json'), "完")
+        assert asked == 0 and '{"a"' in results(ev)[1] and (tmp_path / ".tmp/d.json").exists()
+        # 改用户的文件、联网：先试一次没成，再问；拒绝后原样
+        for c in ("rm 旧.txt", "echo x > 旧.txt", "mv 旧.txt .tmp/", "ln 旧.txt .tmp/硬 && echo x > .tmp/硬", "ln -s ../旧.txt .tmp/软 && echo x > .tmp/软", "echo x > 新.txt", "echo x > /tmp/pda-x-y",
+                  "\"$DATA_PYTHON\" -c 'import socket; socket.create_connection((\"127.0.0.1\", 9))'", "curl http://127.0.0.1:9", "ASK=1 ls", "npm install x --prefix .tmp"):
+            ev, asked = await turn(e, sid, cmd(c), "完", choices=[("deny",)]); assert asked == 1, c
+        ap = [x["detail"].get("why", "") for x in e.store.events(sid) if x["type"] == "approval"]; assert "安全模式" in ap[0] and not ap[-1]
+        assert (tmp_path / "旧.txt").read_text() == "原样" and not (tmp_path / "新.txt").exists() and not Path("/tmp/pda-x-y").exists() and os.listdir(out) == ["私人"]
+        # 看不到别的个人文件、密钥、对话记录
+        ev, asked = await turn(e, sid, cmd(f"echo x > {out}/x; cat {out}/私人 .env {config.HOME}/config.yaml {config.HOME}/app.db {config.HOME}/app.db-wal 2>&1 | head -c 3000; ls {config.HOME}; ps ax | wc -l; echo"), "完"); r = results(ev)[0]
+        assert asked == 0 and "TOPSECRET" not in r and "PRIVATE" not in r and "default_model" not in r and "SQLite" not in r and "app.db\n" not in r
+        # 同意后按平常的方式跑；普通的失败不问
+        ev, asked = await turn(e, sid, cmd("echo x > 新.txt"), cmd("cat 没有这个文件"), "完", choices=[("once",)]); assert asked == 1 and (tmp_path / "新.txt").exists() and "ASK=1" in json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False)
+        # 检查没通过，就退回每次都问
+        monkeypatch.setitem(safe._state, "why", "拦不住"); ev, asked = await turn(e, sid, cmd("ls"), "完", choices=[("once",)]); assert asked == 1
+    safe._state.clear(); run(go, tmp_path, shell={"safe": True}); safe._state.clear()
+
+
+def test_safe_profile_mac(tmp_path):
+    from pda import safe
+    r = tools.Roots(tmp_path); p = safe.mac_profile(r, Path("/private/x"), [tmp_path / ".env"]).split("\n"); at = lambda t: next(i for i, l in enumerate(p) if l.startswith(t))
+    assert at("(deny mach-lookup)") < at("(allow mach-lookup") and at("(deny file-write*)") < at(f'(allow file-write* (subpath "{tmp_path}/.tmp")') < at(f'(deny file-write* (literal "{tmp_path}/.tmp")')
+    assert ".env" in p[-1] and ".env" in p[-2] and "(deny network*)" in "".join(p) and all(l.count("(") == l.count(")") for l in p)
+
+
+def test_usage(tmp_path):
+    async def go(e, sid):
+        await turn(e, sid, call("read_file", path="没有"), "完"); u = e.store.usage(sid)
+        assert u["got"] == 40 and u["cached"] == 800 and u["sent"] > 2000 and u["last"] < u["sent"] and u["size"] and e.status(sid)["usage"] == u
+        await turn(e, sid, "再来"); assert e.store.usage(sid)["got"] == 60
+    run(go, tmp_path)
 
 
 def test_nvidia(tmp_path, monkeypatch):
@@ -816,3 +857,57 @@ def test_nvidia(tmp_path, monkeypatch):
     import inspect; fn = next(v for k, v in vars(panels).items() if inspect.isfunction(v) and '"gpu"' in inspect.getsource(v) and "nvidia" in inspect.getsource(v))
     r = fn(["gpu"])[0]
     assert {"label": "GPU", "value": 37, "unit": "% · 8.0 / 24 GB", "bar": 37.0} in r
+
+
+def test_stray_install(tmp_path):
+    """装包只能装进 .tmp；本来就是项目的文件夹、用户要建项目时不拦。"""
+    r = tools.Roots(tmp_path); (tmp_path / "sub").mkdir(); f = lambda c: bool(tools.stray_install(r, c))
+    for c in ("npm install pptxgenjs", "npm i -g pptxgenjs", "npm init -y && npm install x", "NODE_ENV=x npm --silent install x", f"cd {tmp_path} && npm i x", "cd .tmp && ls; cd .. && npm i x", "yarn add x", "pnpm add x", "python3 -m venv .venv", "$DATA_PYTHON -m venv env", "uv venv", "virtualenv v"): assert f(c), c
+    for c in ("cd .tmp && npm install x", "npm --prefix .tmp install x", "npm list -g", "npm run build", "npx foo", "cd sub && npm init -y", "PROJECT=1 npm init -y", "python3 -m venv .tmp/v", "echo 'npm install x'", "grep -r npm install.md", "git commit -m 'npm install'"): assert not f(c), c
+    (tmp_path / "package.json").write_text("{}"); assert not f("npm install x"); (tmp_path / "package.json").unlink()
+    async def go(e, sid):
+        ev, asked = await turn(e, sid, call("run_command", command="npm install pptxgenjs"), call("run_command", command="mkdir node_modules"), "完", choices=[("once",)])
+        a, b = results(ev); assert asked == 1 and "没有执行" in a and (tmp_path / ".tmp/.gitignore").exists()
+        assert "留下了 node_modules" in json.dumps(fake_llm.requests[-1]["messages"], ensure_ascii=False)
+    run(go, tmp_path)
+
+
+def test_edit_sources_text():
+    """改配置只动相关的行，注释、别的模型都原样。"""
+    from pda import sources as so
+    raw = (Path(config.__file__).parent / "default_config.yaml").read_text("utf-8").replace("  # MLX-LM", "  - id: deepseek\n    name: DeepSeek\n    model: deepseek/deepseek-chat\n    key: deepseek\n  # MLX-LM", 1)
+    new = so.add(raw, {"id": "x-1", "name": "我的: 接口 #1", "model": "openai/deepseek-ai/V3", "api_base": "https://a.com/v1", "key": "x-1", "context": 64000})
+    c = so.check(raw, new, "x-1"); m = c.models[-1]; assert (m.name, m.model, m.key, m.context) == ("我的: 接口 #1", "openai/deepseek-ai/V3", "x-1", 64000)
+    assert so.remove(new, "x-1") == raw
+    e = so.edit(raw, "local", {"name": "新名", "model": "ollama_chat/q", "context": 8192, "key": "k1"}); m = so.check(raw, e, "local").models[0]
+    assert (m.name, m.model, m.context, m.key) == ("新名", "ollama_chat/q", 8192, "k1") and "# 同时会作为 Ollama 的 num_ctx" in e
+    e = so.edit(raw, "deepseek", {"key": None, "api_base": "http://h/v1"}); m = so.check(raw, e, "deepseek").models[1]; assert m.key is None and m.api_base == "http://h/v1"
+    r = so.remove(raw, "local"); assert config.parse(r).default_model == "deepseek" and "local" not in [m.id for m in config.parse(r).models]
+    late = raw.replace("default_model: local\n", "") + "\ndefault_model: local\n"; assert config.parse(so.remove(late, "local")).default_model == "deepseek"
+    for odd in ("default_model: a\ndefault_assistant: g\nmodels: [{id: a, name: a, model: openai/x}]\nassistants: [{id: g, name: g, instruction: ''}]\n",):
+        with pytest.raises(ValueError): so.add(odd, {"id": "z", "name": "z", "model": "openai/z"})
+    tight = "models:\n- id: a\n  name: a\n  model: openai/x   # 说明\n  options: {extra: {k: 1}}\ndefault_model: a\ndefault_assistant: g\nassistants:\n- {id: g, name: g, instruction: ''}\n"
+    t = so.add(tight, {"id": "b", "name": "b", "model": "openai/z"}); assert [m.id for m in so.check(tight, t, "b").models] == ["a", "b"] and "# 说明" in t
+
+
+def test_source_api(monkeypatch):
+    import httpx
+    from starlette.testclient import TestClient
+    from pda import discover
+    from pda.server import create_app
+    keys = {}; monkeypatch.setattr(config, "set_key", lambda n, v: keys.__setitem__(n, v) if v else keys.pop(n, None)); monkeypatch.setattr(config, "get_key", lambda n: keys.get(n)); monkeypatch.setattr(discover, "get_key", lambda n: keys.get(n))
+    seen = []; real = discover.discover
+    async def spy(m, secret=None): seen.append((m.api_base, secret)); return [{"name": "m1", "label": "m1", "tools": None, "context": None}]
+    config.init_home(); raw = (Path(config.__file__).parent / "default_config.yaml").read_text("utf-8"); config.CONFIG.write_text(raw)
+    with TestClient(create_app("tok"), base_url="http://127.0.0.1:1") as c:
+        c.get("/?token=tok"); monkeypatch.setattr(discover, "discover", spy)
+        new = {"name": "My API", "kind": "openai", "api_base": "api.x.com/v1/chat/completions", "key": " sk-one ", "model": "org/m1", "context": 64000, "use": True}
+        id = c.post("/api/models", json=new).json()["id"]; text = config.CONFIG.read_text(); assert id == "my-api" and keys == {"my-api": "sk-one"} and "sk-one" not in text and "http://api.x.com/v1\n" in text and c.get("/api/info").json()["default_model"] == id
+        g = c.get(f"/api/models/{id}").json(); assert g["has_key"] and g["model"] == "org/m1" and "sk-one" not in json.dumps(g)
+        # 旧密钥只发给原来的地址
+        c.post("/api/probe-models", json={**new, "key": "", "id": id, "api_base": "http://api.x.com/v1"}); c.post("/api/probe-models", json={**new, "key": "", "id": id, "api_base": "http://evil.com/v1"}); assert seen == [("http://api.x.com/v1", "sk-one"), ("http://evil.com/v1", "")]
+        r = c.put(f"/api/models/{id}", json={**new, "key": "", "api_base": "http://evil.com/v1"}); assert r.status_code == 400 and "重新填" in r.json()["detail"]
+        assert c.put(f"/api/models/{id}", json={**new, "key": "sk-two", "api_base": "https://y.com/v1", "name": "改名"}).status_code == 200 and keys == {"my-api": "sk-two"} and "https://y.com/v1" in config.CONFIG.read_text()
+        assert c.post("/api/models", json={**new, "key": ""}).json()["id"] == "my-api-2" and c.post("/api/models", json={**new, "name": " "}).status_code == 400 and c.post("/api/models", json={**new, "kind": "bash"}).status_code == 400
+        assert c.delete("/api/models/my-api-2").status_code == 200 and c.delete(f"/api/models/{id}").status_code == 200 and not keys and config.CONFIG.read_text() == raw and c.delete("/api/models/no").status_code == 404
+        assert c.get("/api/info").json()["default_model"] == "local"

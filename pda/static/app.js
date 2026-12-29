@@ -120,6 +120,14 @@ const redo = guard(async (w, text) => {
   await api('POST', `/sessions/${sid}/redo`, { seq: w.seq, text });
 });
 
+// 输入框旁的 token 用量
+const short = n => n < 1000 ? String(n) : n < 999500 ? (n / 1000).toFixed(n < 99950 ? 1 : 0).replace(/\.0$/, '') + 'k' : (n / 1e6).toFixed(n < 99.95e6 ? 2 : 0).replace(/\.?0+$/, '') + 'M';
+function showUsage(u) {
+  const b = $('#usage'), n = x => x.toLocaleString('en-US'); b.hidden = !u?.sent && !u?.got; if (b.hidden) return;
+  b.replaceChildren(el('span', '', '↑ ' + short(u.sent)), el('span', '', '↓ ' + short(u.got)));
+  b.title = [$t('这个对话一共用掉的 token'), $t`输入 ${n(u.sent)}` + (u.cached ? $t`（其中 ${n(u.cached)} 命中缓存，云端一般更便宜）` : ''), $t`输出 ${n(u.got)}`, $t`最近一次发了 ${n(u.last)}，占模型上下文的 ${Math.round(u.last / u.size * 100)}%`].join('\n'); b.setAttribute('aria-label', b.title);
+}
+
 const handlers = {
   user(e) { unfinished = true; group = null; logEl.querySelector('.empty')?.remove(); addUser(e); chat.scrollTop = chat.scrollHeight; },
   thinking() { if (run && !live) busy($t('正在想…')); },
@@ -140,13 +148,15 @@ const handlers = {
   tool_done(e) { const d = toolEls[e.id]; if (!d) return; d.classList.remove('going'); d.classList.add('ok'); if (!e.ok) d.classList.replace('ok', 'bad'); d.append(el('pre', 'out', e.result || $t('（没有输出）')));
     if (!e.ok) { const why = String(e.result || '').replace(/^\s*\{\s*"error":\s*"|"\s*\}\s*$/g, '').split(/。先把这个原因|\n/)[0].slice(0, 220); if (why) d.firstChild.append(el('span', 'why', $tr(why))); }
     summarize(d.group); add(); if (run && !logEl.querySelector('.tool.going')) busy($t('正在想下一步…')); },
-  approval(e) {
+  approval(e) { if (document.querySelector('#term.max:not([hidden])')) toast($t('助手在等你确认，还原终端就能看到'));
     clearLive();
     const c = el('div', 'ask'), sid = cur.id, k = e.detail.kind;
     c.append(el('b', '', k === 'command' ? $t('要执行这条命令吗？') : k === 'diff' ? $t`要改 ${e.detail.path} 吗？` : e.tool === 'fetch_url' ? $t('要打开这个网页吗？') : e.tool === 'read_file' ? $t('这个文件可能有密钥，要读取吗？') : $t`要使用 ${e.tool} 吗？`));
     c.append(k === 'diff' ? diffView(e.detail.diff) : el('pre', 'out', k === 'command' ? e.detail.command : e.detail.args.url || e.detail.args.path || JSON.stringify(e.detail.args, null, 2)));
     if (e.detail.guess) c.append(el('div', 'guess', $t('这个网址不是你给的，也不在搜索结果里，可能是助手猜的。看清楚域名再决定。')));
-    for (const x of e.detail.scripts || []) { const d = el('details', 'script'); d.open = e.detail.scripts.length === 1; d.append(el('summary', '', $t('会运行的临时脚本 ') + x.path), el('pre', 'out', x.content)); c.append(d); }
+    if (e.detail.why) c.append(el('div', 'note', $tr(e.detail.why)));
+    const files = e.detail.scripts || [], code = files.filter(x => !x.data);
+    for (const x of files) { const d = el('details', 'script'); d.open = !x.data && code.length === 1; d.append(el('summary', '', (x.data ? $t('用到的临时数据 ') : $t('会运行的临时脚本 ')) + x.path), el('pre', 'out', x.content)); c.append(d); }
     const row = el('div', 'row'), why = el('input'); why.placeholder = $t('拒绝的话，可以写原因'); why.setAttribute('aria-label', $t('拒绝原因'));
     const btn = (t, choice, cls) => { const b = el('button', cls, t); b.onclick = guard(() => api('POST', `/sessions/${sid}/approvals/${e.id}`, { choice, reason: why.value })); return b; };
     row.append(btn($t('允许'), 'once', 'pri')); if (e.session_label) row.append(btn($tr(e.session_label), 'session'));
@@ -169,8 +179,10 @@ const handlers = {
     for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going');
     if (e.status) addEnd(e.status, { ok: $t('已结束'), stopped: $t('已停止'), error: $t('出错了，没做完') }[e.status] + ' · ' + facts(e.secs, e.steps));
   },
+  usage(e) { showUsage(e); },
   reset() { if (cur) connect(); },      // 有人从某条消息重新来了：整个对话重新载入
   state(e) {
+    showUsage(e.usage);
     state = e.state; const on = state !== 'idle'; document.body.classList.toggle('working', on);
     if (e.pending) for (const id in askEls) if (!e.pending.includes(id)) handlers.approval_done({ id });   // 上次退出时没处理的确认
     $('#send').hidden = on; $('#stop').hidden = !on;
@@ -187,7 +199,7 @@ const handlers = {
 function count(n) { chgCount += n; $('#nchg').textContent = chgCount || ''; $('#showchanges').hidden = !chgCount; window.files?.drawTabs(); }
 
 function reset() {
-  es?.close(); es = null; seq = 0; live = null; group = null; idle(); unfinished = false; toolEls = {}; askEls = {}; chgEls = {}; chgCount = 0; state = 'idle'; document.body.classList.remove('working');
+  es?.close(); es = null; seq = 0; live = null; group = null; idle(); unfinished = false; toolEls = {}; askEls = {}; chgEls = {}; chgCount = 0; showUsage(); state = 'idle'; document.body.classList.remove('working');
   logEl.replaceChildren(); $('#chglist').replaceChildren(); count(0); $('#send').hidden = false; $('#stop').hidden = true;
 }
 function heading() {
@@ -212,6 +224,8 @@ function pickModel(aid) { $('#model').value = info.assistants.find(a => a.id ===
 function openSession(s) {
   window.dash?.hide(); window.voice?.moved(s.id);
   reset(); cur = s; heading(); history.replaceState(null, '', '#' + s.id); $('#assistant').value = s.assistant; $('#model').value = s.model;
+  const m = !$('#model').value && info.models.find(x => x.id === s.model);      // 这个对话用的模型没列在菜单里（缺密钥），也要如实显示
+  if (m) { const o = el('option', '', m.name + $t('（缺密钥）')); o.value = m.id; $('#model').append(o); $('#model').value = m.id; }
   if (!$('#assistant').value) $('#assistant').value = info.default_assistant; if (!$('#model').value) $('#model').value = info.default_model; paintDown();
   window.files?.setupChanged(); connect();
 }
@@ -299,10 +313,11 @@ async function loadInfo() {
   fill($('#assistant'), info.assistants, a => a.name);
   const s = $('#model'), v = s.value, opt = (m, t) => { const o = el('option', '', t + (m.ready ? '' : $t('（缺密钥）'))); o.value = m.id; return o; };
   s.replaceChildren(...info.sources.map(src => {
-    const ms = info.models.filter(m => m.source === src.id);
+    const ms = info.models.filter(m => m.source === src.id && (m.ready || m.id === cur?.model || m.id === info.default_model));   // 没填密钥的用不了，不列出来
+    if (!ms.length) return null;
     if (ms.length === 1) return opt(ms[0], src.name);
-    const g = el('optgroup'); g.label = g.dataset.label = src.name; g.dataset.src = src.id; g.append(...ms.map(m => { const n = m.model || m.name, o = opt(m, n.split('/').pop()); o.title = n; return o; })); return g;
-  }));
+    const g = el('optgroup'); g.label = g.dataset.label = src.name; g.dataset.src = src.id; g.append(...ms.map(m => { const n = m.model || m.name, o = opt(m, n.split('/').pop()); o.title = n; return o; }).filter(Boolean)); return g;
+  }).filter(Boolean));
   // 正在用的模型即使没勾选，也要留在菜单里
   for (const id of [cur?.model, info.default_model]) if (id && ![...s.options].some(o => o.value === id) && id.includes('::') && info.sources.some(x => x.id === id.split('::')[0])) s.append(opt({ id, ready: true }, id.split('::')[1].split('/').pop()));
   if ([...s.options].some(o => o.value === v)) s.value = v;
@@ -316,5 +331,5 @@ guard(async () => {
   if (!window.dash?.on()) window.restoreFocus?.();
   input.value = sessionStorage.input || ''; grow(); setInterval(list, 10000);
   if (info.config_error) window.settings.open('config');
-  desk?.onOpenSession?.(guard(async id => { if (cur?.id === id && !window.dash?.on()) return; const s = (await api('GET', '/sessions')).find(x => x.id === id); if (s) { openSession(s); list(); } }));
+  desk?.onOpenSession?.(guard(async id => { window.unmaxTerm?.(); if (cur?.id === id && !window.dash?.on()) return; const s = (await api('GET', '/sessions')).find(x => x.id === id); if (s) { openSession(s); list(); } }));
   await api('POST', '/detect-local'); await loadInfo(); })();

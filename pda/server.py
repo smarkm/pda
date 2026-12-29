@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import abilities, config, discover, files, lang, logs, panels, tools
+from . import abilities, config, discover, files, lang, logs, net, panels, sources, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -47,6 +47,17 @@ class DialogSize(BaseModel):
 
 class Lang(BaseModel):
     id: str = Field(max_length=10)
+
+
+class Source(BaseModel):
+    name: str = Field("", max_length=60)
+    kind: str = "openai"
+    api_base: str = Field("", max_length=500)
+    key: str = Field("", max_length=1000)        # 只存钥匙串，不写进配置
+    model: str = Field("", max_length=200)
+    context: int = Field(32768, ge=4096, le=10_000_000)
+    use: bool = False                             # 保存后新对话就用它
+    id: str = ""                                  # 检测时：正在改的是哪一个
 
 
 class Hide(BaseModel):
@@ -810,6 +821,133 @@ def create_app(token: str) -> FastAPI:
             return {"models": await e().detect(m)}
         except Exception as x:
             raise HTTPException(400, await discover.explain(x))
+
+    # ---- 在界面里添加、修改、删除模型服务 ----
+    def build(b: Source, id="new"):
+        """把表单变成配置里的一项；出错时说人话。"""
+        if b.kind not in sources.KINDS:
+            raise HTTPException(400, "不认识这种接口")
+        base = b.api_base.strip().rstrip("/")
+        if base and "://" not in base:
+            base = "http://" + base
+        if b.kind == "openai" and base.endswith("/chat/completions"):      # 从文档里连着接口名一起复制的
+            base = base.removesuffix("/chat/completions")
+        try:
+            return config.Model(id=id, name=b.name.strip() or id, model=f"{b.kind}/{b.model.strip() or '?'}", api_base=base or None, key=None, context=b.context)
+        except Exception as x:
+            raise HTTPException(400, config.problems(x))
+
+    def write(text: str, id: str):
+        try:
+            cfg = sources.check(config.CONFIG.read_text("utf-8"), text, id)
+            config.save(text)
+        except HTTPException:
+            raise
+        except Exception as x:
+            raise HTTPException(400, config.problems(x))
+        e().cfg, e().cfg_error = cfg, ""
+        e().apply_proxy()
+
+    def keep_key(name: str, value: str):
+        try:
+            config.set_key(name, value)
+        except Exception as x:
+            raise HTTPException(500, f"写入钥匙串失败：{x}" if sys.platform == "darwin" else f"存不进系统的密钥环：{x}。需要 GNOME 密钥环或 KWallet，也可以改用环境变量 {name.upper().replace('-', '_')}_API_KEY")
+
+    def healthy():
+        if e().cfg_error:
+            raise HTTPException(400, "配置文件里有错误，先到「设置 → 配置文件」里改好")
+
+    @app.get("/api/models/{mid}")
+    def source_get(mid: str):
+        m = next((m for m in e().cfg.models if m.id == mid), None)
+        if not m:
+            raise HTTPException(404, "没有这个模型")
+        kind, _, name = m.model.partition("/")
+        return {"id": m.id, "name": m.name, "kind": kind, "model": name, "api_base": m.api_base or "", "context": m.context, "has_key": bool(m.key and config.get_key(m.key)), "editable": kind in sources.KINDS or kind == "ollama"}
+
+    @app.post("/api/probe-models")
+    async def probe(b: Source):
+        m, old, secret = build(b), next((x for x in e().cfg.models if x.id == b.id), None), b.key.strip()
+        # 改了地址就不能拿旧密钥去试，免得把密钥发给别人
+        if not secret and old and old.key and (old.api_base or "").rstrip("/") == (m.api_base or "").rstrip("/") and old.model.split("/")[0] == b.kind:
+            secret = config.get_key(old.key) or ""
+        net.apply_proxy([m.api_base, *(x.api_base for x in e().cfg.models)])
+        try:
+            return {"models": await discover.discover(m, secret)}
+        except Exception as x:
+            raise HTTPException(400, await discover.explain(x))
+        finally:
+            e().apply_proxy()
+
+    @app.post("/api/models")
+    def source_add(b: Source):
+        healthy()
+        if not b.name.strip() or not b.model.strip():
+            raise HTTPException(400, "请填好名字和模型")
+        id = sources.new_id(e().cfg, b.name, b.kind); m = build(b, id); secret = b.key.strip()
+        try:
+            text = sources.add(config.CONFIG.read_text("utf-8"), {"id": id, "name": m.name, "model": m.model, "api_base": m.api_base, "key": id if secret else None, "context": m.context})
+        except ValueError as x:
+            raise HTTPException(400, str(x))
+        if secret:
+            keep_key(id, secret)
+        try:
+            write(text, id)
+        except HTTPException:
+            if secret:
+                config.set_key(id, "")
+            raise
+        for k in ("models:", "picks:"):              # 以前删掉的同名项留下的
+            e().store.put(k + id, [] if k == "models:" else {})
+        if b.use:
+            e().store.put("last_model", id)
+        return {"id": id}
+
+    @app.put("/api/models/{mid}")
+    def source_edit(mid: str, b: Source):
+        healthy()
+        old = next((m for m in e().cfg.models if m.id == mid), None)
+        if not old:
+            raise HTTPException(404, "没有这个模型")
+        if not b.name.strip() or not b.model.strip():
+            raise HTTPException(400, "请填好名字和模型")
+        m, secret, key = build(b, mid), b.key.strip(), old.key
+        if old.key and not secret and (old.api_base or "").rstrip("/") != (m.api_base or "").rstrip("/"):
+            raise HTTPException(400, "地址改了，请重新填一次密钥，免得把旧密钥发到新地址")
+        if secret:
+            key = old.key if old.key and sum(x.key == old.key for x in e().cfg.models) == 1 else mid if all(x.key != mid for x in e().cfg.models if x.id != mid) else sources.new_id(e().cfg, mid + "-key", b.kind)
+        kind = old.model.split("/")[0] if old.model.split("/")[0] == "ollama" and b.kind == "ollama_chat" else b.kind
+        try:
+            text = sources.edit(config.CONFIG.read_text("utf-8"), mid, {"name": m.name, "model": f"{kind}/{b.model.strip()}", "api_base": m.api_base, "key": key, "context": m.context})
+        except (ValueError, KeyError) as x:
+            raise HTTPException(400, str(x))
+        if secret:
+            keep_key(key, secret)
+        write(text, mid)
+        if b.use:
+            e().store.put("last_model", mid)
+        return {"ok": True}
+
+    @app.delete("/api/models/{mid}")
+    def source_remove(mid: str):
+        healthy()
+        old = next((m for m in e().cfg.models if m.id == mid), None)
+        if not old:
+            raise HTTPException(404, "没有这个模型")
+        using = [a.name for a in e().cfg.assistants if (a.model or "").split("::")[0] == mid]
+        if using:
+            raise HTTPException(400, f"助手「{'、'.join(using)}」固定用它，先到配置文件里改掉")
+        try:
+            write(sources.remove(config.CONFIG.read_text("utf-8"), mid), mid)
+        except (ValueError, KeyError) as x:
+            raise HTTPException(400, str(x))
+        if old.key and old.key not in all_keys():
+            try:
+                config.set_key(old.key, "")
+            except Exception:
+                pass
+        return {"ok": True}
 
     @app.post("/api/detect-local")
     async def detect_local():

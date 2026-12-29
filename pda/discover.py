@@ -16,9 +16,9 @@ def is_local(m: Model) -> bool:
     return provider(m) in ("ollama", "ollama_chat") or (bool(m.api_base) and not m.key)
 
 
-async def discover(m: Model) -> list[dict]:
+async def discover(m: Model, secret: str = None) -> list[dict]:
     """返回 [{name, label, tools, context}]。tools 为 None 表示来源没说。"""
-    p, key = provider(m), get_key(m.key)
+    p, key = provider(m), secret or get_key(m.key)
     if m.key and not key:
         raise RuntimeError("还没有密钥")
     base = (m.api_base or "").rstrip("/")

@@ -78,6 +78,7 @@ class Shell(Strict):
     timeout: int = Field(300, ge=1)
     sandbox: bool = True
     network: bool = True
+    safe: bool = True          # 不联网、不改用户文件的命令直接执行，见 safe.py
 
 
 class Search(Strict):

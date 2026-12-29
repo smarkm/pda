@@ -2,7 +2,7 @@
 
 以后要接 Codex CLI / OpenCode，写成同样的函数放进 ~/.pda/tools/ 即可。
 """
-import asyncio, difflib, fnmatch, hashlib, html, importlib.util, inspect, os, re, shutil, signal, subprocess, sys, tempfile, time
+import asyncio, difflib, fnmatch, hashlib, html, importlib.util, inspect, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -74,11 +74,44 @@ class Roots:
         h = hashlib.sha256()
         for p in sorted(self.scratch.rglob("*")) if self.scratch.is_dir() else ():
             if p.is_file():
-                h.update(f"{p}\0{p.stat().st_size}\0".encode() + (p.read_bytes() if p.stat().st_size < 5_000_000 else str(p.stat().st_mtime_ns).encode()))
+                h.update(f"{p}\0{p.stat().st_size}\0".encode() + (p.read_bytes() if p.stat().st_size < 5_000_000 and not {"node_modules", "site-packages"} & set(p.parts) else str(p.stat().st_mtime_ns).encode()))
         return h.hexdigest()
 
     def show(self, p: Path) -> str:
         return str(p.relative_to(self.main)) if p.is_relative_to(self.main) else str(p)
+
+
+LEFTOVER = {"node_modules", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", ".venv", "venv", "__pycache__"}
+
+
+def stray_install(roots: Roots, command: str) -> str:
+    """助手为了干活装包时，别把 node_modules 之类装进用户的文件夹。返回会留下什么；没问题返回空。
+    文件夹本来就是个项目，或命令前写了 PROJECT=1（用户要在这里建项目），就不管。"""
+    here = roots.main
+    for part in re.split(r"&&|\|\||[;|\n]", command):
+        try:
+            w = shlex.split(part.strip(" ()&"), comments=True)
+        except ValueError:
+            w = part.split()
+        while w and re.fullmatch(r"[A-Za-z_]\w*=.*", w[0], re.S):
+            if w[0] == "PROJECT=1":
+                return ""
+            w = w[1:]
+        if len(w) > 1 and w[0] == "cd":
+            here = (here / Path(w[1]).expanduser()).resolve()
+        if not w or here != roots.main:
+            continue
+        tool, rest = Path(w[0]).name, w[1:]
+        if tool in ("npm", "pnpm", "yarn", "bun") and not (here / "package.json").exists():
+            does = next((x for x in rest if not x.startswith("-")), "install" if tool == "yarn" else "")
+            if does in ("install", "i", "add", "init", "ci") and not any(x.split("=")[0] in ("--prefix", "-C", "--dir", "--cwd") for x in rest):
+                return "node_modules、package.json"
+        venv = rest[rest.index("venv") + 1:] if "venv" in rest and (tool == "uv" or re.match(r"python|\$\{?DATA_PYTHON", tool)) else rest if tool == "virtualenv" else None
+        if venv is not None and not any((here / f).exists() for f in ("pyproject.toml", "requirements.txt", "setup.py")):
+            to = next((x for x in venv if not x.startswith("-")), ".venv")
+            if (here / to).resolve().parent == here:
+                return to
+    return ""
 
 
 def edited(old: str, old_text: str, new_text: str) -> str:
@@ -93,6 +126,9 @@ def make_diff(path: str, before: str, after: str) -> str:
         before.splitlines(True), after.splitlines(True), f"a/{path}", f"b/{path}"))
 
 
+DATA = (".json", ".jsonl", ".csv", ".tsv", ".log", ".md")
+
+
 def preview(roots: Roots, tool: str, args: dict) -> dict:
     """给确认卡片看的内容。参数有误时抛错，不必打扰用户。"""
     if tool in ("write_file", "edit_file"):
@@ -104,12 +140,12 @@ def preview(roots: Roots, tool: str, args: dict) -> dict:
         # 命令里用到的临时脚本，写的时候没问过，所以执行前把内容给用户看
         scripts, d = [], roots.scratch
         for p in sorted(d.rglob("*")) if d.is_dir() else ():
-            if p.is_file() and p.name in args["command"] and p.stat().st_size < 200_000:
+            if not {"node_modules", "site-packages"} & set(p.parts) and p.is_file() and p.name in args["command"] and p.stat().st_size < 200_000:
                 try:
-                    scripts.append({"path": roots.show(p), "content": p.read_text("utf-8")})
+                    scripts.append({"path": roots.show(p), "content": p.read_text("utf-8"), "data": p.suffix.lower() in DATA})
                 except UnicodeDecodeError:
                     pass
-        return {"kind": "command", "command": args["command"], "scripts": scripts[:5]}
+        return {"kind": "command", "command": args["command"], "scripts": sorted(scripts, key=lambda x: x["data"])[:5]}
     return {"kind": "args", "args": args}
 
 
@@ -306,6 +342,36 @@ def sandbox_profile(roots: Roots, network: bool) -> str:
         "" if network else "(deny network*)"])
 
 
+async def spawn(roots: Roots, cfg, argv: list[str], command: str, more_env={}) -> dict:
+    env = {k: v for k, v in os.environ.items() if not re.search(r"(_KEY|_TOKEN|_SECRET|PASSWORD)$", k, re.I)}
+    if cfg.sandbox and sys.platform == "linux":
+        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    env.update(more_env)
+    env["DATA_PYTHON"] = sys.executable      # 装好了 pandas、openpyxl 等，给临时脚本用
+    before = set(os.listdir(roots.main))
+    # 输出写到临时文件：命令留下后台进程时也不会卡住
+    with tempfile.TemporaryFile() as out:
+        proc = await asyncio.create_subprocess_exec(*argv, cwd=roots.main, env=env, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        timed_out = False
+        try:
+            await asyncio.wait_for(proc.wait(), cfg.timeout)
+        except asyncio.TimeoutError:
+            timed_out = True
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            await proc.wait()
+        out.seek(0)
+        text = clip(out.read().decode("utf-8", "replace"))
+    if timed_out:
+        return {"error": f"超过 {cfg.timeout} 秒，已停止", "output": text}
+    left = sorted((set(os.listdir(roots.main)) - before) & LEFTOVER) if "PROJECT=1" not in command and not before & {"package.json", "pyproject.toml", "requirements.txt", "setup.py"} else []
+    return {"exit_code": proc.returncode, "output": text, **({"note": f"这条命令在用户的文件夹里留下了 {'、'.join(left)}。不是用户要的就移到 {SCRATCH}/ 里"} if left else {})}
+
+
 def shell_tools(roots: Roots, cfg):
     async def run_command(command: str) -> dict:
         """在当前文件夹里执行 shell 命令，返回输出和退出码。不支持需要交互输入的命令。
@@ -320,30 +386,9 @@ def shell_tools(roots: Roots, cfg):
             if problem := await asyncio.to_thread(sandbox_problem):
                 return {"error": problem}
             argv = [*(["/usr/bin/sandbox-exec", "-p", sandbox_profile(roots, cfg.network)] if sys.platform == "darwin" else bwrap(roots, cfg.network)), *argv]
-        env = {k: v for k, v in os.environ.items() if not re.search(r"(_KEY|_TOKEN|_SECRET|PASSWORD)$", k, re.I)}
-        if cfg.sandbox and sys.platform == "linux":
-            env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        env["DATA_PYTHON"] = sys.executable      # 装好了 pandas、openpyxl 等，给临时脚本用
-        # 输出写到临时文件：命令留下后台进程时也不会卡住
-        with tempfile.TemporaryFile() as out:
-            proc = await asyncio.create_subprocess_exec(*argv, cwd=roots.main, env=env, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
-            timed_out = False
-            try:
-                await asyncio.wait_for(proc.wait(), cfg.timeout)
-            except asyncio.TimeoutError:
-                timed_out = True
-            finally:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                await proc.wait()
-            out.seek(0)
-            text = clip(out.read().decode("utf-8", "replace"))
-        if timed_out:
-            return {"error": f"超过 {cfg.timeout} 秒，已停止", "output": text}
-        return {"exit_code": proc.returncode, "output": text}
+        return await spawn(roots, cfg, argv, command)
+    if cfg.sandbox and cfg.safe:
+        run_command.__doc__ = run_command.__doc__.replace("不支持需要交互输入的命令。", "不支持需要交互输入的命令。\n\n        只读取、分析，或只写 .tmp/ 的命令不会打扰用户，在断网的安全模式里直接执行。要联网、要在 .tmp/ 以外写文件时，会先问用户；把这类操作单独放一条命令，别和分析混在一起。")
     return [run_command]
 
 

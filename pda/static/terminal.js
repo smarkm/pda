@@ -1,7 +1,7 @@
 // 终端面板。只有桌面窗口里有；浏览器模式没有，避免把 shell 暴露到网络接口上。
 (() => {
   const T = window.desktop?.term; if (!T) return;
-  const $ = s => document.querySelector(s), panel = $('#term'), views = $('#tviews');
+  const $ = s => document.querySelector(s), panel = $('#term'), views = $('#tviews'), maxBtn = $('#tmax');
   const all = new Map(), early = new Map(); let ready = false;
   $('#showterm').hidden = false;
 
@@ -27,7 +27,7 @@
     const d = side === 'left' || side === 'right' ? 'row' : 'col', after = side === 'right' || side === 'bottom', up = branch(near);
     if (up?.d === d) { const i = up.k.indexOf(near), half = up.s[i] / 2; up.s[i] = half; up.k.splice(i + after, 0, leaf); up.s.splice(i + after, 0, half); }
     else { const n = { d, k: after ? [near, leaf] : [leaf, near], s: [1, 1] }; if (up) up.k[up.k.indexOf(near)] = n; else tree = n; }
-    if (d === 'col') { const rows = n => n.t ? 1 : n.d === 'col' ? n.k.reduce((a, k) => a + rows(k), 0) : Math.max(...n.k.map(rows)); setH(Math.max(panel.offsetHeight, rows(tree) * 130)); }      // 上下分屏后太挤，就把面板拉高
+    if (d === 'col' && !panel.classList.contains('max')) { const rows = n => n.t ? 1 : n.d === 'col' ? n.k.reduce((a, k) => a + rows(k), 0) : Math.max(...n.k.map(rows)); setH(Math.max(panel.offsetHeight, rows(tree) * 130)); }      // 上下分屏后太挤，就把面板拉高
   }
   function move(id, to, side, at) {
     const from = home(id); if (side !== 'mid' && from === to && from.t.length < 2) return;
@@ -45,6 +45,12 @@
     e.preventDefault(); if (e.type === 'keydown') (e.code === 'KeyC' ? navigator.clipboard.writeText(x.getSelection()) : navigator.clipboard.readText().then(t => x.paste(t))).catch(() => { });
     return true;
   };
+  const maxKey = e => (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey) && e.shiftKey && !e.altKey && e.key === 'Enter';
+  // 放大：铺满整个应用窗口。Esc 要留给 vim 之类的程序，所以用按钮、双击标签栏或快捷键还原
+  function maximize(on = !panel.classList.contains('max')) {
+    panel.classList.toggle('max', on); sessionStorage.termMax = on ? '1' : ''; const b = maxBtn, k = mac ? '⇧⌘↩' : 'Ctrl+Shift+Enter'; b.title = on ? $t`还原（${k}）` : $t`铺满窗口（${k}）`; b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', String(on));
+    b.firstChild.innerHTML = on ? '<path d="M8 3v5H3M12 17v-5h5M8 8L3.5 3.5M12 12l4.5 4.5"/>' : '<path d="M12 3h5v5M8 17H3v-5M17 3l-5.5 5.5M3 17l5.5-5.5"/>'; fitNow();
+  }
   function step(key) {
     const me = cur.el.getBoundingClientRect(), mx = me.left + me.width / 2, my = me.top + me.height / 2; let best = null, near = 1e9;
     for (const l of leaves()) { if (l === cur) continue; const r = l.el.getBoundingClientRect(), dx = r.left + r.width / 2 - mx, dy = r.top + r.height / 2 - my, ok = { ArrowLeft: r.right <= me.left + 9, ArrowRight: r.left >= me.right - 9, ArrowUp: r.bottom <= me.top + 9, ArrowDown: r.top >= me.bottom - 9 }[key], d = Math.hypot(dx, dy); if (ok && d < near) { near = d; best = l; } }
@@ -52,7 +58,7 @@
   }
   function add({ id, cwd, history }) {
     const x = new Terminal({ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13, scrollback: 8000, cursorBlink: true, macOptionIsMeta: true, theme: theme() });
-    const fit = new FitAddon.FitAddon(); x.loadAddon(fit); x.attachCustomKeyEventHandler(e => !toggleKey(e) && !paneKey(e) && !clip(e, x));
+    const fit = new FitAddon.FitAddon(); x.loadAddon(fit); x.attachCustomKeyEventHandler(e => !toggleKey(e) && !paneKey(e) && !maxKey(e) && !clip(e, x));
     const view = document.createElement('div'); view.className = 'tview'; views.append(view);
     const t = { id, x, fit, view, cwd, live: !history?.length }; all.set(id, t);
     x.open(view);
@@ -80,6 +86,7 @@
     }
     const sp = side => { const b = ico('', side === 'right' ? $t`左右分屏（${mac ? '⌘D' : 'Ctrl+Alt+D'}）` : $t`上下分屏（${mac ? '⇧⌘D' : 'Ctrl+Alt+Shift+D'}）`, () => create(side, l)); b.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${SPLIT[side]}</svg>`; return b; };
     const plus = ico($t('＋'), $t('在当前文件夹打开新终端'), () => create(null, l)); plus.classList.add('tnew'); bar.append(tabs, plus, mk('span', 'sp'), sp('right'), sp('bottom')); g.append(bar, body);
+    bar.addEventListener('dblclick', e => { if (e.target === bar || e.target === tabs || e.target.classList.contains('sp')) maximize(); });
     g.addEventListener('pointerdown', () => { if (cur !== l) { cur = l; mark(); remember(); } }, true); return g;
   }
   function build(n, label) {
@@ -98,7 +105,8 @@
   function draw() {
     const at = new Map([...all.values()].map(t => [t.id, t.x.buffer.active.viewportY < t.x.buffer.active.baseY ? t.x.buffer.active.viewportY : -1])), hide = $('#thide');
     sizes.disconnect(); const el = build(tree, names()); el.style.flex = '1 1 0px'; views.replaceChildren(el);
-    let n = tree; while (n.k) n = n.d === 'row' ? n.k.at(-1) : n.k[0]; n.el.querySelector('.tbar').append(hide);      // 收起按钮总在右上角
+    let n = tree; while (n.k) n = n.d === 'row' ? n.k.at(-1) : n.k[0]; const top = n.el.querySelector('.tbar'); top.append(hide); top.querySelector('.sp').after(maxBtn);      // 收起和放大总在右上角
+    let f = tree; while (f.k) f = f.k[0]; f.el.querySelector('.tbar').classList.add('first');
     for (const l of leaves()) sizes.observe(l.body); mark(); fitNow(); for (const [id, y] of at) { const t = all.get(id); if (y >= 0) t.x.scrollToLine(y); else t.x.scrollToBottom(); } remember();
   }
   const mark = () => { const many = leaves().length > 1; for (const l of leaves()) l.el?.classList.toggle('now', many && l === cur); };
@@ -145,7 +153,7 @@
   const pack = n => n.t ? { t: n.t, a: n.a, ...(n === cur && { now: 1 }) } : { d: n.d, k: n.k.map(pack), s: n.s };
   const remember = () => { sessionStorage.termOpen = panel.hidden ? '' : '1'; sessionStorage.termTree = JSON.stringify(pack(tree)); $('#showterm').setAttribute('aria-expanded', !panel.hidden); };
   async function toggle() {
-    if (!panel.hidden) { panel.hidden = true; remember(); $('#input').focus(); return; }
+    if (!panel.hidden) { panel.hidden = true; maximize(false); remember(); $('#input').focus(); return; }
     if (!all.size) return create();
     panel.hidden = false; select(cur.a);
   }
@@ -154,17 +162,17 @@
   T.onExit(id => {
     const t = all.get(id); if (!t) return;
     const had = panel.contains(document.activeElement); t.x.dispose(); t.view.remove(); all.delete(id); pluck(id); settle(); draw();
-    if (!all.size) { panel.hidden = true; remember(); $('#input').focus(); } else if (had) all.get(cur.a)?.x.focus();
+    if (!all.size) { panel.hidden = true; maximize(false); remember(); $('#input').focus(); } else if (had) all.get(cur.a)?.x.focus();
   });
 
-  $('#showterm').onclick = toggle; $('#thide').onclick = toggle;
-  document.addEventListener('keydown', e => { if (toggleKey(e)) { e.preventDefault(); toggle(); return; } const k = views.contains(e.target) && paneKey(e); if (k) { e.preventDefault(); if (/^Arrow/.test(k)) step(k); else create(k); } });
+  $('#showterm').onclick = toggle; $('#thide').onclick = toggle; maxBtn.onclick = () => { maximize(); all.get(cur.a)?.x.focus(); }; window.unmaxTerm = () => maximize(false);
+  document.addEventListener('keydown', e => { if (toggleKey(e)) { e.preventDefault(); toggle(); return; } if (maxKey(e) && !panel.hidden && panel.contains(e.target)) { e.preventDefault(); maximize(); return; } const k = views.contains(e.target) && paneKey(e); if (k) { e.preventDefault(); if (/^Arrow/.test(k)) step(k); else create(k); } });
   const setH = h => { panel.style.height = Math.min(Math.max(h, 120), innerHeight - 260) + 'px'; };
   $('#tgrip').onpointerdown = e => {
     e.preventDefault(); const g = e.target, y = e.clientY, h = panel.offsetHeight; g.setPointerCapture(e.pointerId);
     g.onpointermove = m => setH(h + y - m.clientY); g.onpointerup = () => { g.onpointermove = g.onpointerup = null; sessionStorage.termH = panel.offsetHeight; };
   };
-  setH(Number(sessionStorage.termH) || 280);
+  setH(Number(sessionStorage.termH) || 280); { const keep = sessionStorage.termMax; maximize(false); sessionStorage.termMax = keep || ''; }
 
   // 引擎重启会重新载入页面：原来在终端里打字的，焦点要还给终端
   const hadFocus = !!sessionStorage.termFocus;
@@ -175,6 +183,6 @@
     // 恢复上次的布局；对不上号的终端放进第一组
     const seen = new Set(), load = n => { if (Array.isArray(n?.t)) { const l = { t: n.t.filter(i => all.has(i) && !seen.has(i) && seen.add(i)), a: n.a }; if (n.now) cur = l; return l; } return { d: n.d === 'col' ? 'col' : 'row', k: n.k.map(load), s: n.k.map((_, i) => +n.s?.[i] || 1) }; };
     try { tree = load(JSON.parse(sessionStorage.termTree)); } catch { tree = { t: [], a: null }; seen.clear(); }
-    leaves()[0].t.push(...list.map(t => t.id).filter(i => !seen.has(i))); settle(); panel.hidden = !sessionStorage.termOpen; draw(); window.restoreFocus();
+    leaves()[0].t.push(...list.map(t => t.id).filter(i => !seen.has(i))); settle(); panel.hidden = !sessionStorage.termOpen; draw(); maximize(!panel.hidden && !!sessionStorage.termMax); window.restoreFocus();
   });
 })();

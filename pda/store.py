@@ -21,7 +21,7 @@ class Store:
             enabled INTEGER, next REAL, last REAL, last_session TEXT, error TEXT, created REAL);
         """)
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(sessions)")}
-        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER")):          # 旧数据库补上新列
+        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER"), ("usage", "TEXT")):          # 旧数据库补上新列
             if col not in have:
                 self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {kind}")
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(panels)")}
@@ -85,6 +85,17 @@ class Store:
         for k in ("folders", "tools"):
             if k in values:
                 self.q(f"UPDATE sessions SET {k}=? WHERE id=?", json.dumps(values[k], ensure_ascii=False), id)
+
+    # 这个对话一共用了多少 token：sent 输入，got 输出，cached 输入里命中缓存的；last 是最近一次的输入，size 是模型的上下文
+    def usage(self, id):
+        r = self.one("SELECT usage FROM sessions WHERE id=?", id)
+        return json.loads(r["usage"]) if r and r["usage"] else None
+
+    def add_usage(self, id, sent, got, cached, size):
+        with self.lock:
+            u = self.usage(id) or {"sent": 0, "got": 0, "cached": 0}
+            u = {"sent": u["sent"] + sent, "got": u["got"] + got, "cached": u["cached"] + cached, "last": sent, "size": size}
+            self.q("UPDATE sessions SET usage=? WHERE id=?", json.dumps(u), id)
 
     def add_event(self, session, data):
         with self.lock:

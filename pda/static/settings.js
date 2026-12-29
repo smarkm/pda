@@ -42,7 +42,7 @@
   // ---- 各页 ----
   const PAGES = {
     ability: [$t('能力'), $t('助手能做什么。关掉后，所有对话都用不了；「先问你」和「自动」在配置文件的 permissions 里改。'), loadAbility],
-    models: [$t('模型'), $t('勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。'), async () => { await loadInfo(); $('#sources').replaceChildren(...info().sources.map(sourceRow)); }],
+    models: [$t('模型'), $t('勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。'), async () => { await loadInfo(); drawSources(); }],
     keys: [$t('密钥'), $t('存在系统钥匙串里，不会写进配置文件。'), async () => { await loadInfo(); drawKeys(); }],
     app: [$t('功能和快捷键'), $t('你自己动手用的功能，不靠模型。'), async () => { const d = await api('GET', '/abilities'); $('#ablist').replaceChildren(...d.app.map(a => { const r = el('div', 'ab'), t = el('div', 'at'); t.append(el('b', '', a.name), el('span', 'note', a.what)); r.append(t, el('span', 'tag', a.where)); return r; })); }],
     lang: ['语言 Language', $t('只换界面的文字。助手用你说的语言回答，不受这里影响。'), async () => { const d = await api('GET', '/lang'), i = el('select', 'field'); i.setAttribute('aria-label', 'Language'); i.append(...d.options.map(o => { const x = el('option', '', o.name); x.value = o.id; return x; })); i.value = d.lang; i.onchange = guard(async () => { await api('PUT', '/lang', { id: i.value }); location.reload(); }); $('#langset').replaceChildren(i); }],
@@ -102,7 +102,9 @@
       b.onclick = guard(async () => { if (!i.value) return; await api('POST', '/keys', { name: k, value: i.value }); toast($t('已保存到钥匙串')); await loadInfo(); drawKeys(); });
       l.append(el('span', '', k), i, b); return l;
     }));
+    if (!$('#keys').children.length) $('#keys').append(el('p', 'note', $t('现在没有要填的密钥。云端模型在「模型 → 添加模型服务」里加，密钥也在那里填。')));
   }
+  const drawSources = () => $('#sources').replaceChildren(...info().sources.map(sourceRow)); $('#srcadd').onclick = guard(() => window.models.open('', drawSources));
   function sourceRow(src) {
     const box = el('div', 'src'), l = el('div', 'line'), m = el('span', 'msg', $t('检测中…')), more = el('div', 'found'), again = el('button', '', $t('重新检测')), url = `/models/${encodeURIComponent(src.id)}`;
     const main = info().models.find(x => x.id === src.id);
@@ -125,7 +127,7 @@
       } catch (e) { m.className = 'msg bad'; m.textContent = e.message; }
       again.disabled = false;
     };
-    again.onclick = detect; l.append(el('span', '', src.name), m, again); box.append(l, more);
+    const ed = el('button', 'ghost', $t('修改')); ed.setAttribute('aria-label', $t`修改「${src.name}」`); ed.onclick = guard(() => window.models.open(src.id, drawSources)); again.onclick = detect; l.append(el('span', '', src.name), m, again, ed); box.append(l, more);
     if (main.ready) detect(); else m.textContent = $t('还没有密钥，填好后会自动检测');
     return box;
   }

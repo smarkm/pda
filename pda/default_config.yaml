@@ -16,21 +16,12 @@ models:
     model: ollama_chat/glm-4.7-flash
     api_base: http://studio.local:11434
     context: 32768            # 同时会作为 Ollama 的 num_ctx
-  - id: deepseek
-    name: DeepSeek
-    model: deepseek/deepseek-chat
-    key: deepseek
-    context: 64000
-  - id: claude
-    name: Claude Sonnet
-    model: anthropic/claude-sonnet-5-6
-    key: anthropic
-    context: 150000
-  - id: gemini
-    name: Gemini Flash
-    model: gemini/gemini-flash-latest
-    key: gemini
-    context: 200000
+  # 其他模型在「设置 → 模型 → 添加模型服务」里加，会写到这里。手动写的例子：
+  # - id: deepseek
+  #   name: DeepSeek
+  #   model: deepseek/deepseek-chat
+  #   key: deepseek
+  #   context: 64000
   # MLX-LM（mlx_lm.server）。default_model 就是启动时 --model 指定的那个：
   # - id: mlx
   #   name: MLX-LM
@@ -103,8 +94,9 @@ permissions:
 
 shell:
   timeout: 300
-  sandbox: true               # 仅 macOS：命令只能写当前文件夹和临时目录
+  sandbox: true               # 命令只能写当前文件夹和临时目录
   network: true               # 沙箱里的命令能不能联网
+  safe: true                  # 只读取、分析或只写 .tmp 的命令不用问，在断网的更严的沙箱里跑。想每次都问就改成 false
 
 # ---------- 搜索 ----------
 # provider: tavily / brave（密钥存成同名），或 searxng（填 url）。none 表示不启用搜索，仍可读网页。
