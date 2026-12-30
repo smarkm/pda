@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('desktop', {
   seen: id => ipcRenderer.send('seen', id),
   onOpenSession: f => ipcRenderer.on('open-session', (_, id) => f(id)),
   onOpenFile: f => { ipcRenderer.on('open-file', (_, x) => f(x)); ipcRenderer.send('ui-ready'); },
+  onFull: f => { ipcRenderer.on('full', (_, x) => f(x)); ipcRenderer.invoke('is-full').then(f); },
   badge: n => ipcRenderer.send('badge', n),
   onStatus: f => ipcRenderer.on('status', (_, text) => f(text)),
   term: {

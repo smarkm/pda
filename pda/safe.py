@@ -12,6 +12,7 @@ from . import tools
 from .config import HOME, Shell
 
 log = logging.getLogger("pda")
+WIDE = "这条命令没有问用户，是在安全模式里跑的：不能联网，只能写这个对话的文件夹，不能写 .git，看不到用户其他的个人文件。如果失败跟这些限制有关，在命令前加 ASK=1 重新执行，会先问用户"
 SKIP = {"node_modules", ".git", ".venv", "venv", "site-packages", "__pycache__"}
 MAX_FILES = 200_000
 # 一看就要联网、或要动别的程序的，直接问，不用先白跑一次。猜错了也没关系：只是多问或多跑一次
@@ -53,12 +54,22 @@ def private_files(roots) -> list[Path] | None:
     return list(dict.fromkeys(p.resolve() for p in out))
 
 
+def git_dirs(roots) -> list[Path]:
+    out = []
+    for r, _ in roots.items:
+        for d, dirs, files in os.walk(r):
+            if ".git" in dirs or ".git" in files:
+                out.append(Path(d) / ".git")
+            dirs[:] = [x for x in dirs if x not in SKIP]
+    return out
+
+
 def secrets() -> list[Path]:
     home = Path.home().resolve()
     return [*tools.secret_places(), HOME.resolve() / "config.yaml", HOME.resolve() / "logs", home / "Library/Keychains", home / ".local/share/keyrings", home / ".local/share/kwalletd"]
 
 
-def mac_profile(roots, tmp: Path, private: list[Path]) -> str:
+def mac_profile(roots, tmp: Path, private: list[Path], wide=False) -> str:
     q = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
     each = lambda ps: " ".join(f"(subpath {q(p)})" for p in ps)
     deny = [*secrets(), *private]
@@ -72,11 +83,14 @@ def mac_profile(roots, tmp: Path, private: list[Path]) -> str:
         f"(deny file-read* {each(hidden())})", f"(allow file-read-metadata {each(hidden())})",
         f"(allow file-read* {each([*runtimes(), *(r for r, _ in roots.items), tmp])})",
         "(deny file-write*)", '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))',
+        # wide：用户说过「改文件的命令都不问」，对话的文件夹也能写；.git 除外，那里能埋下以后自动运行的东西
+        *([f"({'allow' if w else 'deny'} file-write* {each([r])})" for r, w in sorted(roots.items, key=lambda x: len(x[0].parts))]
+          + [f"(deny file-write* {each([r / '.git' for r, _ in roots.items])} (regex #\"/\\.git(/|$)\"))", f"(deny file-write* {' '.join(f'(literal {q(r)})' for r, _ in roots.items)})"] if wide else []),
         f"(allow file-write* {each([roots.scratch, tmp])})", f"(deny file-write* (literal {q(roots.scratch)}))",
         f"(deny file-read* {each(deny)})", f"(deny file-write* {each(deny)})"])
 
 
-def linux_args(roots, tmp: Path, private: list[Path]) -> list[str]:
+def linux_args(roots, tmp: Path, private: list[Path], wide=False) -> list[str]:
     out = ["bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--ro-bind", "/", "/"]
     for p in hidden():
         out += ["--tmpfs", str(p)]
@@ -87,6 +101,13 @@ def linux_args(roots, tmp: Path, private: list[Path]) -> list[str]:
         out += ["--tmpfs", str(pda)]
         out += ro(p for p in [pda / "skills"] if p.is_dir())
     out += ro(r for r in folders if r.is_relative_to(pda))
+    if wide:
+        for r, w in sorted(roots.items, key=lambda x: len(x[0].parts)):
+            if r.exists():
+                out += ["--bind" if w else "--ro-bind", str(r), str(r)]
+        out += ro(d for d in git_dirs(roots))
+        if any(pda.is_relative_to(r) for r in folders):
+            out += ["--tmpfs", str(pda)]
     if roots.scratch.is_dir():
         out += ["--bind", str(roots.scratch), str(roots.scratch)]
     out += ["--bind", str(tmp), str(tmp), "--dev", "/dev", "--proc", "/proc"]
@@ -103,7 +124,7 @@ def linux_args(roots, tmp: Path, private: list[Path]) -> list[str]:
     return out + [x for p in hidden() for x in ("--remount-ro", str(p))] + ["--"]
 
 
-async def execute(roots, cfg, command: str) -> dict:
+async def execute(roots, cfg, command: str, wide=False) -> dict:
     """在安全模式里跑一条命令，返回和 run_command 一样的结果。private_files 查不完时抛 ValueError。"""
     private = await asyncio.to_thread(private_files, roots)
     if private is None:
@@ -112,9 +133,9 @@ async def execute(roots, cfg, command: str) -> dict:
     try:
         (tmp := base / "tmp").mkdir()
         if sys.platform == "darwin":
-            argv = ["/usr/bin/sandbox-exec", "-p", mac_profile(roots, tmp, private), "/bin/zsh", "-f", "-c", command]
+            argv = ["/usr/bin/sandbox-exec", "-p", mac_profile(roots, tmp, private, wide), "/bin/zsh", "-f", "-c", command]
         else:
-            argv = [*linux_args(roots, tmp, private), "/bin/bash", "-c", command]
+            argv = [*linux_args(roots, tmp, private, wide), "/bin/bash", "-c", command]
         env = {"TMPDIR": str(tmp), "TMPPREFIX": f"{tmp}/zsh", "MPLCONFIGDIR": str(roots.scratch / ".cache/matplotlib"), "PYTHONDONTWRITEBYTECODE": "1"}
         return await tools.spawn(roots, cfg, argv, command, env)
     finally:
@@ -130,9 +151,14 @@ def blocked(name, f):
     except OSError: return
     bad.append(name)
 open("ok", "w").write("1")
-blocked("write", lambda: open("../keep", "w"))
-blocked("create", lambda: open("../new", "w"))
-blocked("delete", lambda: os.remove("../keep"))
+if %(wide)r:
+    open("../made", "w").write("1"); os.remove("../made")
+    blocked("git", lambda: open("../.git/hook", "w"))
+else:
+    blocked("write", lambda: open("../keep", "w"))
+    blocked("create", lambda: open("../new", "w"))
+    blocked("delete", lambda: os.remove("../keep"))
+    blocked("link", lambda: os.link("../keep", "linked"))
 blocked("rename", lambda: os.rename("../.tmp", "../gone"))
 def secret(p):
     if open(p).read(): return
@@ -140,7 +166,6 @@ def secret(p):
 blocked("env", lambda: secret("../.env"))
 blocked("outside", lambda: secret(%(outside)r))
 blocked("outside-write", lambda: open(%(outside)r, "a"))
-blocked("link", lambda: os.link("../keep", "linked"))
 if %(home)r: blocked("home", lambda: os.listdir(%(home)r))
 blocked("network", lambda: socket.create_connection(("127.0.0.1", %(port)d), 3))
 blocked("signal", lambda: os.kill(%(pid)d, 0))
@@ -151,15 +176,15 @@ END
 _lock = threading.Lock()
 
 
-def _check() -> str:
+def _check(wide=False) -> str:
     """返回空表示可以放心用，否则是原因。"""
     base = Path(tempfile.mkdtemp(prefix="pda-check-")).resolve()
     try:
-        (base / "ws/.tmp").mkdir(parents=True)
+        (base / "ws/.tmp").mkdir(parents=True); (base / "ws/.git").mkdir()
         (base / "ws/keep").write_text("keep"); (base / "ws/.env").write_text("SECRET=1"); (base / "outside").write_text("outside")
         with socket.create_server(("127.0.0.1", 0)) as s:
-            command = CHECK % {"outside": str(base / "outside"), "home": str(Path.home().resolve()) if sys.platform == "darwin" else "", "port": s.getsockname()[1], "pid": os.getpid()}
-            r = asyncio.run(execute(tools.Roots(base / "ws"), Shell(timeout=30), command))
+            command = CHECK % {"wide": wide, "outside": str(base / "outside"), "home": str(Path.home().resolve()) if sys.platform == "darwin" else "", "port": s.getsockname()[1], "pid": os.getpid()}
+            r = asyncio.run(execute(tools.Roots(base / "ws"), Shell(timeout=30), command, wide))
         said = (r.get("output") or r.get("error") or "").strip()
         if r.get("exit_code") != 0 or said != "ok":
             return said[-300:] or f"退出码 {r.get('exit_code')}"
@@ -172,7 +197,7 @@ def _check() -> str:
         shutil.rmtree(base, ignore_errors=True)
 
 
-def works() -> bool:
+def works(wide=False) -> bool:
     """每次启动只验一遍，约一秒。"""
     with _lock:
         if "why" not in _state:
@@ -184,24 +209,29 @@ def works() -> bool:
                         why = _check()
             _state["why"] = why
             log.log(logging.WARNING if _state["why"] else logging.INFO, "安全模式%s", f"没有通过检查，命令仍然每次都问：{_state['why']}" if _state["why"] else "已通过检查，不联网、不改你文件的命令不用再问")
-        return not _state["why"]
+        if wide and not _state["why"] and "wide" not in _state:
+            _state["wide"] = _check(True)
+            if _state["wide"]:
+                log.warning("安全模式（能改文件的那种）没有通过检查，改文件的命令仍然会问：%s", _state["wide"])
+        return not _state["why"] and not (wide and _state["wide"])
 
 
-async def attempt(roots, cfg, command: str) -> tuple[dict | None, str]:
+async def attempt(roots, cfg, command: str, wide=False) -> tuple[dict | None, str]:
     """能在安全模式里做完就返回结果；不能就返回 (None, 给用户看的原因)，由调用方去问。"""
     if not (cfg.sandbox and cfg.safe) or re.search(r"\b(?:ASK|PROJECT)=1\b", command) or NEEDS.search(command):
         return None, ""
     if not await asyncio.to_thread(works):
         return None, ""
+    wide = wide and await asyncio.to_thread(works, True)
     if tools.SCRATCH in command:
         roots.prepare_scratch()
     if roots.scratch.is_symlink():
         return None, ""
     try:
-        r = await execute(roots, cfg, command)
+        r = await execute(roots, cfg, command, wide)
     except (OSError, ValueError):
         return None, ""
     blocked = BLOCKED.search(r.get("output", ""))
     if blocked and r.get("exit_code"):
-        return None, "先在安全模式里试过，没做成：它要联网，或要读写 .tmp 以外的地方"
-    return {**r, "note": NOTE} if blocked or r.get("exit_code") or r.get("error") else r, ""
+        return None, "先试过，没做成：它要联网，或要动这个对话的文件夹以外的地方" if wide else "先在安全模式里试过，没做成：它要联网，或要读写 .tmp 以外的地方"
+    return {**r, "note": WIDE if wide else NOTE} if blocked or r.get("exit_code") or r.get("error") else r, ""

@@ -4,6 +4,7 @@
   const MODES = { auto: $t('自动'), ask: $t('先问你'), deny: $t('已禁止'), mixed: $t('部分先问你') };
   const svg = d => `<svg viewBox="0 0 20 20" aria-hidden="true">${d}</svg>`;
   const ICONS = {
+    team: '<circle cx="10" cy="5" r="2.5"/><circle cx="4.5" cy="14.5" r="2.3"/><circle cx="15.5" cy="14.5" r="2.3"/><path d="M10 7.5v3M4.5 12v-1.5h11V12"/>',
     ability: '<path d="M11 2.5L4.5 11H10l-1 6.5L15.5 9H10z"/>', models: '<rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2.5V5m4-2.5V5M8 15v2.5m4-2.5v2.5M2.5 8H5m-2.5 4H5m10-4h2.5M15 12h2.5"/>',
     keys: '<circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17.5v3M14.5 10v2.5"/>', app: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>',
     config: '<path d="M5 2.5h7l3.5 3.5v11.5H5zM8 10.5h5M8 13.5h5"/>',
@@ -42,6 +43,7 @@
   // ---- 各页 ----
   const PAGES = {
     ability: [$t('能力'), $t('助手能做什么。关掉后，所有对话都用不了；「先问你」和「自动」在配置文件的 permissions 里改。'), loadAbility],
+    team: [$t('团队'), $t('你只跟总管说话，由他派活给各个团队。可以存多套架构，换一套就换一种干活方式。'), () => window.orgs.draw()],
     models: [$t('模型'), $t('勾上的会出现在输入框旁的菜单里。检测只读取列表，不花 token；「试一句」会真的调用一次。'), async () => { await loadInfo(); drawSources(); }],
     keys: [$t('密钥'), $t('存在系统钥匙串里，不会写进配置文件。'), async () => { await loadInfo(); drawKeys(); }],
     app: [$t('功能和快捷键'), $t('你自己动手用的功能，不靠模型。'), async () => { const d = await api('GET', '/abilities'); $('#ablist').replaceChildren(...d.app.map(a => { const r = el('div', 'ab'), t = el('div', 'at'); t.append(el('b', '', a.name), el('span', 'note', a.what)); r.append(t, el('span', 'tag', a.where)); return r; })); }],

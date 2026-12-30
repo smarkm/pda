@@ -8,6 +8,7 @@
 
   function popup(anchor, items) {
     menu.replaceChildren(...items.filter(Boolean).map(x => { if (x instanceof Node) return x; const [t, f, cls] = x; const b = el('button', cls || '', t); b.onclick = () => { menu.hidePopover(); f(); }; return b; }));
+    const host = anchor.closest('dialog') || document.body; if (menu.parentNode !== host) host.append(menu);      // 弹窗开着时，它外面的东西都点不了，菜单要放进弹窗里
     menu.showPopover(); const r = anchor.getBoundingClientRect();
     menu.style.left = Math.min(r.left, innerWidth - menu.offsetWidth - 8) + 'px'; menu.style.top = Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8) + 'px';
   }

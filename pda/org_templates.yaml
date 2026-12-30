@@ -1,0 +1,53 @@
+# 新建架构时的模板。写法和 ~/.pda/orgs/ 里的文件一样
+- name: 内容工作室
+  about: 查资料、写稿、审稿，适合文章、方案和报告
+  chief: {duty: 先想清楚读者是谁、要交付什么，再决定派给谁。}
+  teams:
+    - name: 调研组
+      duty: 查事实、数据和案例
+      members:
+        - {name: 搜集, duty: 按给定的方向查资料，每条都附来源和日期；查不到就说查不到。, tools: [files, web]}
+        - {name: 数据, duty: 整理表格和数字，算出对比和趋势，说明口径。, tools: [files, shell]}
+    - name: 编辑部
+      duty: 把材料写成成品，并检查质量
+      members:
+        - {name: 写稿, duty: 根据材料写成稿，结构清楚、不空话；材料里没有的事实不要编。, tools: [files, shell, skills]}
+        - {name: 审稿, duty: 没参与写作，专门挑错：事实有没有来源、数字对不对、逻辑和语气。只列问题和改法，不直接改稿。, tools: [files, web]}
+- name: 软件团队
+  about: 先出方案，再写代码，最后由另一个人检查
+  chief: {duty: 先弄清需求和现有代码的写法，拆成能单独验证的小块再派。}
+  teams:
+    - name: 开发组
+      duty: 设计和写代码
+      members:
+        - {name: 方案, duty: 读现有代码，给出改哪些文件、怎么改、有什么风险。不动手改。, tools: [files, shell]}
+        - {name: 编码, duty: 按方案改代码，沿用项目原有写法，改动尽量小，改完要能跑。, tools: [files, shell, skills]}
+    - name: 质量组
+      duty: 确认真的能用
+      members:
+        - {name: 测试, duty: 实际运行，覆盖正常和出错的情况，附上命令和输出。, tools: [files, shell]}
+        - {name: 代码审查, duty: 没参与编写，只看结果找问题，按严重程度排序，给出文件和行号。, tools: [files, shell]}
+- name: 数据分析部
+  about: 读表格、算指标、写结论，组长统筹
+  chief: {duty: 先确认要回答的业务问题，再让分析组去做。}
+  teams:
+    - name: 分析组
+      duty: 从原始数据到结论，整件事可以直接交给他们
+      lead: {duty: 先看清数据有哪些字段和问题，再把清洗、计算、核对分下去，最后合成一份结论。, tools: [files, shell]}
+      members:
+        - {name: 清洗, duty: 检查缺失、重复、格式不一致，产出干净的数据，并说明做了哪些处理。, tools: [files, shell]}
+        - {name: 计算, duty: 用代码算指标和趋势，不心算；写明公式和口径。, tools: [files, shell]}
+        - {name: 核对, duty: 用另一种方法重算关键数字，对不上就指出来。, tools: [files, shell]}
+    - name: 汇报组
+      duty: 把结论做成给人看的东西
+      members:
+        - {name: 图表和报告, duty: 把结论做成图表、文档或演示稿，先结论后细节。, tools: [files, shell, skills]}
+- name: 敏感资料处理
+  about: 原文只给本地模型读，总管只拿到处理后的结论
+  chief: {duty: 不要自己打开资料原文，一律交给内勤组；只根据他们给的结论和去掉隐私的内容来回答。, tools: []}
+  teams:
+    - name: 内勤组
+      duty: 唯一能读原文的人。给这组选一个本地模型
+      members:
+        - {name: 读档, duty: 阅读原文，提取需要的信息。回复里不要出现姓名、证件号、电话、账号和地址，用「客户甲」这样的代号。, tools: [files, shell], local: true}
+        - {name: 脱敏检查, duty: 检查准备交出去的内容还有没有能认出具体人或公司的信息，有就指出来。, tools: [files], local: true}

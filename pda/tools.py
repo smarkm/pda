@@ -126,7 +126,7 @@ def make_diff(path: str, before: str, after: str) -> str:
         before.splitlines(True), after.splitlines(True), f"a/{path}", f"b/{path}"))
 
 
-DATA = (".json", ".jsonl", ".csv", ".tsv", ".log", ".md")
+DATA = (".json", ".jsonl", ".csv", ".tsv", ".log", ".md", ".html", ".htm", ".css", ".svg", ".xml", ".yaml", ".yml", ".srt", ".vtt")
 
 
 def preview(roots: Roots, tool: str, args: dict) -> dict:

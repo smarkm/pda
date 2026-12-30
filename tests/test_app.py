@@ -831,7 +831,39 @@ def test_safe_mode(tmp_path, monkeypatch):
         # 同意后按平常的方式跑；普通的失败不问
         ev, asked = await turn(e, sid, cmd("echo x > 新.txt"), cmd("cat 没有这个文件"), "完", choices=[("once",)]); assert asked == 1 and (tmp_path / "新.txt").exists() and "ASK=1" in json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False)
         # 检查没通过，就退回每次都问
-        monkeypatch.setitem(safe._state, "why", "拦不住"); ev, asked = await turn(e, sid, cmd("ls"), "完", choices=[("once",)]); assert asked == 1
+        monkeypatch.setitem(safe._state, "why", "拦不住"); ev, asked = await turn(e, sid, cmd("date"), "完", choices=[("once",)]); assert asked == 1
+    safe._state.clear(); run(go, tmp_path, shell={"safe": True}); safe._state.clear()
+
+
+def test_place_plan(tmp_path):
+    """只有「把 .tmp 里的成品放成新文件」才不问，其他一律回到原来的流程。"""
+    from pda import place
+    (tmp_path / ".tmp/d").mkdir(parents=True); (tmp_path / "已有").mkdir(); (tmp_path / "只读").mkdir(); r = tools.Roots(tmp_path, [{"path": str(tmp_path / "只读"), "readonly": True}])
+    for f in (".tmp/a.html", ".tmp/b c.md", ".tmp/d/x", ".tmp/k.pem", ".tmp/run.command", "用户.txt", "已有/旧.html"): (tmp_path / f).write_text("1")
+    (tmp_path / ".tmp/l").symlink_to("/etc/passwd"); (tmp_path / ".tmp/e").mkdir(); (tmp_path / ".tmp/e/l").symlink_to("/etc/passwd")
+    f = lambda c, mine={}: place.plan(r, c, mine); T = tmp_path
+    assert f(f"mv {T}/.tmp/a.html {T}/已有/a.html && ls -lh {T}/已有/") == [T / "已有/a.html"] and f("mkdir -p 新/里 && cp -r .tmp/d 新/里/ && ls 新") == [T / "新/里/d"]
+    assert f("cd .tmp && mv 'b c.md' ../成品.md") == [T / "成品.md"] and f("cp 用户.txt 副本.txt") == [T / "副本.txt"] and f("ls -la") == [] and f("mkdir -p 只要文件夹") == []
+    for c in ("mv .tmp/a.html 用户.txt", "mv -f .tmp/a.html 已有/旧.html", "mv 用户.txt 改名.txt", "rm 用户.txt", "mv .tmp/a.html /tmp/x", "mv .tmp/a.html ../x", "mv .tmp/a.html 只读/x", "mv .tmp/a.html 没有/", "mv .tmp/a.html $HOME/x", "mv .tmp/* 已有/", "cp .tmp/a.html x; rm x",
+              "ls > x", "ls | sh", "ls & rm x", "mv .tmp/a.html .git/hooks/x", "mv .tmp/a.html .zshrc", "cp .tmp/l x", "cp -r .tmp/e x", "mv .tmp/k.pem x", "mv .tmp/run.command x.command", "mv .tmp/a.html CLAUDE.md", "mv .tmp/a.html package.json", "mv .tmp/a.html x && mv .tmp/d x", "cp /etc/passwd x", "mv --backup .tmp/a.html x", "mv .tmp/a.html x -f", "ls /etc", "touch x", "mv .tmp 已有/", "python3 .tmp/a.py", "mv '.tmp/a.html", "mv .tmp/a.html"): assert f(c) is None, c
+    q = T / "已有/旧.html"; assert f("mv .tmp/a.html 已有/旧.html", {q: place.stamp(q)}) == [q]; s = place.stamp(q); q.write_text("用户改过"); assert f("mv .tmp/a.html 已有/旧.html", {q: s}) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux" or bool(tools.sandbox_problem()), reason="需要 Linux 和 bubblewrap")
+def test_place_and_wide(tmp_path):
+    from pda import safe
+    (tmp_path / "旧.txt").write_text("原样"); (tmp_path / ".git/hooks").mkdir(parents=True); (tmp_path / ".env").write_text("K=TOPSECRET"); out = Path(tempfile.mkdtemp())
+    async def go(e, sid):
+        cmd = lambda c: call("run_command", command=c); w = lambda t: call("write_file", path=".tmp/s.html", content=t)
+        ev, asked = await turn(e, sid, w("一"), cmd("mkdir -p 站 && mv .tmp/s.html 站/i.html && ls 站"), w("二"), cmd("mv .tmp/s.html 站/i.html"), "完"); assert asked == 0 and (tmp_path / "站/i.html").read_text() == "二"
+        (tmp_path / "站/i.html").write_text("用户改的"); ev, asked = await turn(e, sid, w("三"), cmd("mv .tmp/s.html 站/i.html"), "完", choices=[("deny",)]); assert asked == 1 and (tmp_path / "站/i.html").read_text() == "用户改的"
+        ap = [x for x in e.store.events(sid) if x["type"] == "approval"][-1]; assert ap["all_label"] == "本对话改文件的命令都不问" and ap["detail"]["scripts"][0]["data"]
+        # 选了「都不问」：文件夹里随便改，出了范围照旧问
+        ev, asked = await turn(e, sid, cmd("echo 新 > 旧.txt"), cmd("rm 旧.txt && echo ok"), "完", choices=[("all",)]); assert asked == 1 and not (tmp_path / "旧.txt").exists()
+        for c in (f"touch /etc/pda-x", "echo x > .git/hooks/pre-commit", "curl http://127.0.0.1:9", "\"$DATA_PYTHON\" -c 'import socket; socket.create_connection((\"127.0.0.1\", 9))'"):
+            ev, asked = await turn(e, sid, cmd(c), "完", choices=[("deny",)]); assert asked == 1, c
+        ev, asked = await turn(e, sid, cmd(f"cat .env; echo x > {out}/x; true"), "完"); assert asked == 0 and "TOPSECRET" not in results(ev)[0] and not os.listdir(out) and not os.listdir(tmp_path / ".git/hooks")
+        s2 = e.store.new_session(tmp_path, "general", "local")["id"]; ev, asked = await turn(e, s2, cmd("echo x > z.txt"), "完", choices=[("deny",)]); assert asked == 1      # 只对那个对话有效
     safe._state.clear(); run(go, tmp_path, shell={"safe": True}); safe._state.clear()
 
 
@@ -840,6 +872,8 @@ def test_safe_profile_mac(tmp_path):
     r = tools.Roots(tmp_path); p = safe.mac_profile(r, Path("/private/x"), [tmp_path / ".env"]).split("\n"); at = lambda t: next(i for i, l in enumerate(p) if l.startswith(t))
     assert at("(deny mach-lookup)") < at("(allow mach-lookup") and at("(deny file-write*)") < at(f'(allow file-write* (subpath "{tmp_path}/.tmp")') < at(f'(deny file-write* (literal "{tmp_path}/.tmp")')
     assert ".env" in p[-1] and ".env" in p[-2] and "(deny network*)" in "".join(p) and all(l.count("(") == l.count(")") for l in p)
+    r = tools.Roots(tmp_path, [{"path": str(tmp_path / "ro"), "readonly": True}]); p = safe.mac_profile(r, Path("/private/x"), [tmp_path / ".env"], True).split("\n")
+    assert at("(deny file-write*)") < at(f'(allow file-write* (subpath "{tmp_path}"))') < at(f'(deny file-write* (subpath "{tmp_path}/ro"))') < at(f'(deny file-write* (subpath "{tmp_path}/.git")') < at(f'(allow file-write* (subpath "{tmp_path}/.tmp")') and ".env" in p[-1] and '(regex #"/\\.git(/|$)")' in "".join(p)
 
 
 def test_drop_samples(tmp_path, monkeypatch):
@@ -911,6 +945,60 @@ def test_doctypes():
     r = Path(config.__file__).parents[1] / "pack"; a = json.loads((r / "doctypes.json").read_text("utf-8")); b = yaml.safe_load((r / "builder.yml").read_text("utf-8"))["mac"]["extendInfo"]
     assert all(b[k] == v for k, v in a.items()) and all(t["LSHandlerRank"] == "Alternate" for t in a["CFBundleDocumentTypes"])
     import plistlib; assert plistlib.loads(plistlib.dumps(a)) == a
+
+
+ORG = {"name": "小公司", "chief": {"duty": "管事", "tools": ["files"]}, "teams": [
+    {"name": "调研组", "duty": "查", "members": [{"name": "甲", "duty": "找资料", "tools": ["files", "shell"]}, {"name": "乙", "tools": ["files"]}]},
+    {"name": "分析组", "lead": {"duty": "分", "tools": []}, "members": [{"name": "丙", "tools": ["files"]}]},
+    {"name": "内勤", "members": [{"name": "丁", "tools": ["files"], "local": True, "model": "cloud"}]}]}
+
+
+def script(*steps):
+    return "做 [[" + json.dumps(list(steps), ensure_ascii=False)[1:-1] + "]]"
+
+
+def test_org(tmp_path):
+    from pda import org
+    (tmp_path / "a.txt").write_text("甲看到的"); (tmp_path / "b.txt").write_text("旧")
+    async def go(e, sid):
+        org.save("co", org.Org.model_validate(ORG)); assert e.who("org:co").name == "小公司" and e.who("org:co/调研组/甲") and not e.who("org:co/没有/人") and not e.who("org:../x")
+        with pytest.raises(ValueError): org.Org.model_validate({"name": "x", "teams": [{"name": "a", "members": [{"name": "b"}, {"name": "b"}]}]})
+        J = lambda to, *steps, **k: {"to": to, "task": script(*steps), **k}
+        s = e.store.new_session(tmp_path, "org:co", "local")["id"]; q = asyncio.Queue(); e.listeners[s] = {q}
+        ev, asked = await turn(e, s, call("assign", jobs=[J("调研组/甲", call("read_file", path="a.txt"), "甲的结论"), J("乙", "乙的结论"), J("没有的人", "x")]), "总结")
+        crew = [x for x in ev if x["type"] == "crew"]; done = {x["id"]: x for x in ev if x["type"] == "crew_done"}
+        assert [c["who"] for c in crew] == ["调研组/甲", "调研组/乙"] and [done[c["id"]]["answer"] for c in crew] == ["甲的结论", "乙的结论"] and ev[-1]["status"] == "ok" and not any(x["type"] == "tool" for x in ev)
+        back = json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False); assert "甲的结论" in back and "没有这个人" in back
+        kid = e.store.session(crew[0]["sid"]); assert kid["parent"] == s and kid["assistant"] == "org:co/调研组/甲"
+        assert any(x["type"] == "crew_now" and x["name"] == "read_file" for x in [q.get_nowait() for _ in range(q.qsize())])
+        u = e.store.usage(s); assert u["got"] == 100 and ev[-1]["got"] == 100 and e.store.usage(kid["id"])["got"] == 40       # 手下用的也算进来
+        # 他只看到自己的任务；总管的名单里有所有人
+        kreq = next(r for r in fake_llm.requests if "找资料" in json.dumps(r, ensure_ascii=False) and "调研组" in json.dumps(r["messages"][0], ensure_ascii=False) and "总管，用户只跟你说话" not in json.dumps(r, ensure_ascii=False)); assert "assign" not in str(kreq["tools"]) and "run_command" in str(kreq["tools"])
+        # 接着改：同一个子对话，记得之前的过程
+        ev, _ = await turn(e, s, call("assign", jobs=[J("甲", "改好了", id=crew[0]["id"])]), "完"); c = [x for x in ev if x["type"] == "crew"][0]; assert c["again"] and c["sid"] == kid["id"]
+        # 有组长的团队：组长再派给组员，进度带着层级传上来
+        ev, _ = await turn(e, s, call("assign", jobs=[J("分析组", call("assign", jobs=[J("丙", "丙的结论")]), "组长的结论")]), "完")
+        a, b = [x for x in ev if x["type"] == "crew"]; assert a["who"] == "分析组" and b["who"] == "分析组/丙" and b["by"] == a["id"] and [x["answer"] for x in ev if x["type"] == "crew_done"] == ["丙的结论", "组长的结论"]
+        # 只准本地模型的，选了云端就不开工
+        ev, _ = await turn(e, s, call("assign", jobs=[J("丁", "看原文")]), "完"); assert not any(x["type"] == "crew" for x in ev) and "只能用本地模型" in json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False)
+        # 要确认的在总管这里能看到、能答；改动也能在这里撤销；「都不问」对手下也算
+        e.send(s, script(call("assign", jobs=[J("甲", call("write_file", path="b.txt", content="新"), call("write_file", path="b.txt", content="更新"), "写了")]), "完")); r = e.runs[s]
+        for _ in range(400):
+            await asyncio.sleep(.01)
+            if e.asking(s): break
+        assert e.state(s) == "waiting"; ap = [x for x in e.store.events(s) if x["type"] == "approval"][-1]; assert ap["who"] == "调研组/甲" and ap["sid"] != s and e.decide(ap["sid"], ap["id"], "session"); await r.task
+        ev = e.store.events(s); assert (tmp_path / "b.txt").read_text() == "更新" and sum(x["type"] == "approval" for x in ev) == 1
+        ch = [x for x in ev if x["type"] == "change"]; assert len(ch) == 2; e.revert(ch[1]["id"]); assert (tmp_path / "b.txt").read_text() == "新" and e.store.events(s)[-1]["type"] == "reverted"
+        # 停掉总管，手下一起停
+        e.allowed.pop(s); e.allowed.clear(); e.send(s, script(call("assign", jobs=[J("甲", call("write_file", path="c.txt", content="1"), "完")]), "完")); r = e.runs[s]
+        for _ in range(400):
+            await asyncio.sleep(.01)
+            if e.asking(s): break
+        k = [x for x in e.store.events(s) if x["type"] == "crew"][-1]["sid"]; e.stop(s); await asyncio.wait({r.task}); assert not e.runs and [x for x in e.store.events(s) if x["type"] in ("done", "crew_done")][-2:][0]["status"] == "stopped" and [x["type"] for x in e.store.events(k)][-1] == "done"
+        # 删掉总管的对话，手下的也没了；架构删了是挪走
+        n = len(e.store.sessions("WHERE parent=?", s)); assert n >= 5; await e.delete(s); assert not e.store.sessions("WHERE parent IS NOT NULL")
+        org.remove("co"); assert not e.who("org:co") and list((config.HOME / "removed-orgs").glob("co-*.yaml"))
+    run(go, tmp_path, models=[{"id": "local", "name": "x", "model": "openai/fake", "api_base": URL}, {"id": "cloud", "name": "云", "model": "openai/fake", "api_base": "https://example.com/v1", "key": "k"}])
 
 
 def test_usage(tmp_path):

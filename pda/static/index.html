@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="models.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="models.js" defer></script><script src="orgs.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
-  <div class="drag"></div>
+  <div class="drag"><button id="home2" class="ghost" aria-label="看板" title="看板"></button></div>
   <button id="new" class="newbtn">新对话 <kbd>⌘N</kbd></button>
   <button id="dashbtn" class="ghost wide">看板</button>
   <button id="scheds" class="ghost wide">定时任务</button>
@@ -13,7 +13,9 @@
 </nav>
 <main>
   <header>
+    <button id="home" class="ghost" aria-label="看板" title="看板"></button>
     <button id="menu" class="ghost" aria-label="显示或隐藏侧栏">☰</button>
+    <button id="upbtn" class="ghost" hidden>‹ 返回</button>
     <div class="ttl"><b id="title">新对话</b><button id="ws" class="ghost path" title="当前文件夹"></button></div>
     <div class="dtop" hidden><div id="boards"></div><span class="sp"></span><button id="panelfrost" class="ghost" hidden></button><button id="panelre" class="ghost" aria-label="全部刷新" title="全部刷新">↻</button><button id="paneladd" class="pri">添加面板</button></div>
     <button id="showterm" class="ghost" title="打开或收起终端（⌃`）" hidden>终端</button>
@@ -42,9 +44,10 @@
   </section>
 </main>
 <dialog id="dlg" aria-label="设置">
-  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="lang">语言 Language</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button><button data-page="logs">日志</button></nav>
+  <nav aria-label="设置分类"><h2>设置</h2><h4>助手</h4><button data-page="ability">能力</button><button data-page="team">团队</button><button data-page="models">模型</button><button data-page="keys">密钥</button><h4>应用</h4><button data-page="app">功能和快捷键</button><button data-page="lang">语言 Language</button><button data-page="voice">语音</button><button data-page="notify">通知</button><button data-page="config">配置文件</button><button data-page="logs">日志</button></nav>
   <div id="setmain"><header><div><h2 id="settitle"></h2><p class="note" id="setnote"></p></div><button class="ghost" id="dclose" aria-label="关闭">✕</button></header>
     <section data-page="ability"><div class="abbar"><div id="abtabs" role="tablist" aria-label="能力分类"></div><input id="abq" class="filter" type="search" placeholder="搜索" aria-label="搜索能力"></div><div id="abil"></div><div id="abfoot"></div><div id="abhub" hidden></div></section>
+    <section data-page="team" hidden><div id="orgtop"></div><div id="orgmsg" class="msg bad" role="status"></div><div id="orgmap"></div></section>
     <section data-page="models" hidden><div class="srctop"><button id="srcadd" class="pri">添加模型服务</button></div><div id="sources"></div></section>
     <section data-page="keys" hidden><div id="keys"></div></section>
     <section data-page="app" hidden><div id="ablist"></div></section>
@@ -69,6 +72,15 @@
   <div class="two"><label>用哪个模型<input id="mdmodel" class="field" list="mdlist" maxlength="200" spellcheck="false" placeholder="检测后可以直接选"><datalist id="mdlist"></datalist></label><label>上下文长度<input id="mdctx" class="field" type="number" min="4096" step="1"></label></div>
   <p class="note" id="mdnote"></p><label class="chk"><input type="checkbox" id="mduse"> 新对话默认用它</label>
   <div class="row end"><button type="button" id="mddel" class="ghost bad">删除</button><span class="sp"></span><button type="button" id="mdno">取消</button><button class="pri" id="mdok">保存</button></div></form></dialog>
+<dialog id="nodedlg" class="form"><form autocomplete="off"><h2 id="ndt"></h2>
+  <label id="ndnamel">名字<input id="ndname" class="field" maxlength="40"></label>
+  <label><span id="nddutyl"></span><textarea id="ndduty" class="field" rows="4" maxlength="4000"></textarea></label>
+  <label class="chk" id="ndleadl"><input type="checkbox" id="ndlead"> 设一个组长：整件事交给他，由他分给组员</label>
+  <div id="ndperson"><label id="ndleaddl">组长的职责<textarea id="ndleadd" class="field" rows="2" maxlength="4000"></textarea></label>
+  <label>用哪个模型<select id="ndmodel" class="field"></select></label>
+  <label class="chk" id="ndlocall"><input type="checkbox" id="ndlocal"> 只准用本地模型（选了云端的就不开工）</label>
+  <div class="lab">能用的工具<div class="chips" id="ndtools"></div></div></div>
+  <div class="row end"><button type="button" id="nddel" class="ghost bad">删除</button><span id="ndmsg" class="msg bad" role="status"></span><span class="sp"></span><button type="button" id="ndno">取消</button><button class="pri">保存</button></div></form></dialog>
 <dialog id="ask1" class="small"><form><h3 id="ask1t"></h3><input id="ask1v" class="field" maxlength="80" aria-labelledby="ask1t"><div class="row end"><button type="button" id="ask1no">取消</button><button class="pri">确定</button></div></form></dialog>
 <dialog id="projdlg" class="form"><h2 id="projt"></h2>
   <label>名字<input id="pname" class="field" maxlength="80"></label>

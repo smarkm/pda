@@ -140,6 +140,7 @@ function window_() {
   win.webContents.on('console-message', e => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) note('ERROR', $t`界面：${e.message}（${path.basename(String(e.sourceId || '').split('?')[0])}:${e.lineNumber}）`); });
   win.webContents.on('render-process-gone', (_, d) => note('ERROR', $t('界面进程退出：') + d.reason)); win.on('unresponsive', () => note('WARNING', $t('界面没有响应'))); win.on('responsive', () => note('INFO', $t('界面恢复响应')));
   win.webContents.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) uiReady = false; });
+  for (const x of ['enter', 'leave']) win.on(x + '-full-screen', () => win.webContents.send('full', x === 'enter'));      // 全屏时没有红黄绿按钮，界面不用让位置
   win.on('focus', () => notices.close(hash()));      // 已经看到了，收起通知
   // 关窗口只是隐藏，定时任务继续跑；⌘Q 才真正退出
   win.on('close', e => { if (process.platform === 'darwin' && !quitting) { e.preventDefault(); win.hide(); } });
@@ -242,6 +243,7 @@ ipcMain.handle('trash', async (e, paths) => {
   }
   return failed;
 });
+ipcMain.handle('is-full', e => fromUI(e) && !!win?.isFullScreen());
 ipcMain.on('ui-ready', e => { if (fromUI(e)) { uiReady = true; handOver(); } });
 ipcMain.on('seen', (e, id) => { if (fromUI(e) && win?.isFocused()) notices.close(String(id)); });
 ipcMain.handle('notify-test', e => fromUI(e) ? notices.test() : '');

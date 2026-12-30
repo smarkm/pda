@@ -65,6 +65,7 @@
   function menu(e, r) {
     e.preventDefault(); if (!picked.has(r.dataset.key)) pick(r);
     const pop = $('#menupop'), one = picked.size === 1, x = r.item, add = (name, f, cls) => { const b = el('button', cls || '', name); b.onclick = () => { pop.hidePopover(); f(); }; pop.append(b); };
+    if (pop.parentNode !== document.body) document.body.append(pop);      // 上次可能在弹窗里用过
     pop.replaceChildren(); if (one) add(x.dir ? $t('展开或收起') : $t('打开'), r.open);
     if (one && !x.dir && desk?.openFile) add($t('用系统应用打开'), () => outside(x.root, x.path));
     add($t('引用到对话'), () => $('#selref').click()); if (one && desk) add($t('在访达中显示'), () => desk.reveal(abs(x.root, x.path)));

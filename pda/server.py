@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import abilities, config, discover, files, lang, logs, net, panels, sources, tools
+from . import abilities, config, discover, files, lang, logs, net, org, panels, sources, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -278,13 +278,6 @@ def create_app(token: str) -> FastAPI:
             refs.add("eia")                     # 可选：油价改用官方数据
         return sorted({*config.key_names(e().cfg), *refs})
 
-    def last_workspace():
-        """上次用的文件夹；没有就用默认的。"""
-        for s in e().store.q("SELECT workspace FROM sessions WHERE task IS NULL ORDER BY created DESC LIMIT 1"):
-            if Path(s["workspace"]).is_dir():
-                return s["workspace"]
-        return str(e().cfg.workspace_path())
-
     @app.get("/api/info")
     def info():
         c = e().cfg
@@ -294,8 +287,8 @@ def create_app(token: str) -> FastAPI:
             more = [{"id": f"{m.id}::{x['name']}", "name": x["label"], "source": m.id} for x in e().found(m) if x["shown"] and not x["current"]]
             models += [{"id": m.id, "name": m.name, "source": m.id, "ready": ready, "model": m.model.split("/", 1)[1]}, *({**x, "ready": ready} for x in more)]
         return {"config_error": e().cfg_error, "models": models, "sources": [{"id": m.id, "name": m.name} for m in c.models],
-                "assistants": [{"id": a.id, "name": a.name, "model": a.model, "tools": a.tools} for a in c.assistants],
-                "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": last_workspace(),
+                "assistants": [{"id": a.id, "name": a.name, "model": a.model, "tools": a.tools} for a in c.assistants] + [{"id": "org:" + i, "name": o.name, "model": o.chief.model, "tools": o.chief.tools, "org": True} for i, o in org.everything()[0].items()],
+                "default_model": e().default_model(), "default_assistant": c.default_assistant, "default_workspace": str(c.workspace_path()),
                 "home": str(config.HOME), "user_home": str(Path.home()), "dialogs": e().store.get("dialogs", {}), "keys": {k: bool(config.get_key(k)) for k in all_keys()},
                 "mcp": list(c.mcp),
                 "tools": [{"id": k, "name": v} for k, v in TOOL_NAMES.items()] + [{"id": "mcp:" + n, "name": n} for n in c.mcp]}
@@ -332,9 +325,43 @@ def create_app(token: str) -> FastAPI:
     async def unreachable():
         return await e().unreachable()
 
+    # ---- 团队：一套架构一个文件 ----
+    @app.get("/api/orgs")
+    def orgs():
+        good, bad = org.everything()
+        local = [m.id for m in e().cfg.models if discover.is_local(m)]
+        return {"orgs": [{"id": i, **o.model_dump()} for i, o in good.items()], "bad": bad, "folder": str(org.DIR), "local": local,
+                "templates": [org.Org.model_validate(t).model_dump() for t in org.templates()]}
+
+    def save_org(id, b: org.Org):
+        for p in [b.chief, *(x for t in b.teams for x in [t.lead, *t.members] if x)]:
+            if p.model and not e().cfg.get_model(p.model):
+                p.model = None
+            p.tools = e().cfg.known_tools(p.tools)
+        return {"id": org.save(id, b), **b.model_dump()}
+
+    @app.post("/api/orgs")
+    def new_org(b: org.Org):
+        return save_org(None, b)
+
+    @app.put("/api/orgs/{id}")
+    def edit_org(id: str, b: org.Org):
+        if not org.valid_id(id) or not (org.DIR / f"{id}.yaml").is_file():
+            raise HTTPException(404, "没有这套架构")
+        return save_org(id, b)
+
+    @app.delete("/api/orgs/{id}")
+    def drop_org(id: str):
+        org.remove(id)
+        return {"ok": True}
+
     @app.get("/api/sessions")
     def sessions():
-        return [{**s, "state": e().state(s["id"])} for s in e().store.sessions("ORDER BY updated DESC LIMIT 200")]
+        return [{**s, "state": e().state(s["id"])} for s in e().store.sessions("WHERE parent IS NULL ORDER BY updated DESC LIMIT 200")]
+
+    @app.get("/api/sessions/{sid}")
+    def one_session(sid: str):
+        return {**need(sid), "state": e().state(sid)}
 
     @app.post("/api/sessions")
     def new(b: NewSession):
@@ -342,7 +369,7 @@ def create_app(token: str) -> FastAPI:
         ws = Path(b.workspace).expanduser() if b.workspace else c.workspace_path()
         if not ws.is_absolute() or not ws.is_dir():
             raise HTTPException(400, f"文件夹不存在：{ws}")
-        a = c.get_assistant(b.assistant or c.default_assistant) or c.get_assistant(c.default_assistant)
+        a = e().who(b.assistant or c.default_assistant) or c.get_assistant(c.default_assistant)
         return e().store.new_session(ws.resolve(), a.id, b.model or a.model or e().default_model(),
                                      project=project_id(b.project), folders=clean_folders(ws, b.folders), tools=None if b.tools is None else c.known_tools(b.tools))
 
@@ -531,14 +558,14 @@ def create_app(token: str) -> FastAPI:
         s = need(sid)
         if b.folders is not None:
             e().store.setup(sid, folders=clean_folders(s["workspace"], b.folders))
-            e().allowed.get(sid, set()).discard("write")      # 之前的「都允许改文件」不自动扩大到新文件夹
+            e().allowed.get(sid, set()).difference_update({"write", "cmd:files"})      # 之前的「都允许改文件」不自动扩大到新文件夹
         if "tools" in b.model_fields_set:                      # 传 null 表示恢复成助手默认
             e().store.setup(sid, tools=None if b.tools is None else e().cfg.known_tools(b.tools))
         if b.title and b.title.strip():
             e().store.q("UPDATE sessions SET title=? WHERE id=?", b.title.strip()[:80], sid)
         if "project" in b.model_fields_set:
             e().store.q("UPDATE sessions SET project=? WHERE id=?", project_id(b.project), sid)
-        if b.assistant and e().cfg.get_assistant(b.assistant):
+        if b.assistant and not s["parent"] and e().who(b.assistant):
             e().store.q("UPDATE sessions SET assistant=? WHERE id=?", b.assistant, sid)
         if b.model and e().cfg.get_model(b.model):
             e().store.q("UPDATE sessions SET model=? WHERE id=?", b.model, sid)
@@ -729,7 +756,7 @@ def create_app(token: str) -> FastAPI:
             try:
                 for d in e().store.events(sid, after):
                     yield out(d)
-                yield out({**e().status(sid), "pending": list(e().runs[sid].pending) if sid in e().runs else []})
+                yield out({**e().status(sid), "pending": e().asking(sid)})
                 while True:
                     try:
                         yield out(await asyncio.wait_for(q.get(), 15))

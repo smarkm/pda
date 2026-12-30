@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const desk = window.desktop;                       // Electron 提供；浏览器里没有
-if (desk) { if (/Mac/.test(navigator.platform)) document.body.classList.add('app'); desk.onStatus(t => toast(t)); }
+if (desk) { if (/Mac/.test(navigator.platform)) document.body.classList.add('app'); desk.onStatus(t => toast(t)); desk.onFull?.(on => document.body.classList.toggle('full', on)); }
 let info, cur = null, es = null, seq = 0, live = null, state = 'idle', draftWs = null, draftSetup = { folders: [], tools: null }, draftProject = null;
 let toolEls = {}, askEls = {}, chgEls = {}, chgCount = 0;
 
@@ -88,7 +88,7 @@ function busy(label, wait) {
   const mood = wait ? 'ask' : live ? 'talk' : 'think'; if (run.face.dataset.mood !== mood) run.face.dataset.mood = mood;      // 不重复设，免得动画从头来
   run.node.classList.toggle('wait', !!wait); tick(); add(run.node);
 }
-function tick() { if (run) run.time.textContent = facts(Date.now() / 1000 - run.started, run.steps); }
+function tick() { if (run) run.time.textContent = facts(Date.now() / 1000 - run.started, run.steps); crewTick(); }
 function idle() { if (!run) return; clearInterval(run.timer); run.node.remove(); run = null; }
 
 // 连续的步骤合成一行，默认收起；只有一步时直接显示那一步
@@ -149,7 +149,36 @@ function showUsage(u) {
   b.title = [$t('这个对话一共用掉的 token'), $t`输入 ${n(u.sent)}` + (u.cached ? $t`（其中 ${n(u.cached)} 命中缓存，云端一般更便宜）` : ''), $t`输出 ${n(u.got)}`, $t`最近一次请求发了 ${n(u.last)}，占模型上下文的 ${Math.round(u.last / u.size * 100)}%`, ...(u.parts ? [$t`　之前的对话和这条消息约 ${n(u.parts.history)}`, $t`　工具说明约 ${n(u.parts.tools)}`, $t`　助手、项目和技能说明约 ${n(u.parts.system)}`] : [])].join('\n'); b.setAttribute('aria-label', b.title);
 }
 
+// ---- 团队：派出去的每个人一行，点开看任务和结果 ----
+let crewEls = {}, crewBox = null;
+const goingCrew = () => Object.values(crewEls).filter(r => r.status === 'going');
+const openKid = guard(async sid => openSession(await api('GET', '/sessions/' + sid)));
+function crewRow(e) {
+  const d = el('details', 'mate'), s = el('summary'), body = el('div', 'mbody'), acts = el('div', 'row'), see = el('button', '', $t('看过程')), halt = el('button', '', $t('停掉他'));
+  d.dot = el('i', 'dot'); d.now = el('span', 'now'); d.facts = el('span', 'time'); d.job = el('div', 'mjob'); d.out = el('div', 'ai');
+  const model = el('span', 'tag', ''); d.model = model; s.append(d.dot, el('b', '', e.who.split('/').pop()), model, d.now, d.facts); s.title = e.who;
+  see.onclick = () => openKid(d.sid); halt.onclick = guard(() => api('POST', `/sessions/${d.sid}/stop`)); d.halt = halt; acts.append(see, halt); body.append(d.job, d.out, acts); d.append(s, body); return d;
+}
+function crewTick() { for (const r of goingCrew()) r.facts.textContent = took(Math.max(0, Math.round(Date.now() / 1000 - r.at))); }
+function crewEnd(r, status, e = {}) {
+  r.status = status; r.className = 'mate ' + status + (r.deep ? ' deep' : ''); r.halt.hidden = true;
+  r.now.textContent = status === 'ok' ? (e.answer || '').replace(/[#*`>|]/g, '').split('\n').find(x => x.trim())?.trim().slice(0, 120) || $t('做完了') : status === 'stopped' ? $t('已停止') : $t('没做成：') + $tr(e.answer || '');
+  r.facts.textContent = e.secs == null ? '' : facts(e.secs, e.steps) + (e.sent ? ` · ↑ ${short(e.sent)} ↓ ${short(e.got)}` : ''); r.out.innerHTML = status === 'ok' ? md(e.answer || '') : '';
+}
+
 const handlers = {
+  crew(e) {
+    clearLive(); let r = crewEls[e.id];
+    if (!r) {
+      r = crewEls[e.id] = crewRow(e); const boss = e.by && crewEls[e.by];
+      if (boss) { r.deep = true; let at = boss; while (at.nextElementSibling?.deep) at = at.nextElementSibling; at.after(r); }
+      else { if (!crewBox?.isConnected || crewBox !== [...logEl.children].filter(x => x !== run?.node).pop()) { crewBox = el('div', 'crew'); group = null; add(crewBox); } crewBox.append(r); }
+    }
+    r.sid = e.sid; r.at = e.at || Date.now() / 1000; r.status = 'going'; r.className = 'mate going' + (r.deep ? ' deep' : ''); r.model.textContent = e.model; r.job.textContent = e.task; r.now.textContent = (e.again ? $t('接着改：') : '') + e.task.replace(/\s+/g, ' ').slice(0, 120); r.out.textContent = ''; r.halt.hidden = false;
+    crewTick(); add(); if (run) busy($t`${goingCrew().length} 个人在干活…`);
+  },
+  crew_now(e) { const r = crewEls[e.id]; if (r?.status === 'going') { const [name, what] = brief(e.name, e.args); r.now.textContent = name + ' ' + what.slice(0, 100); } },
+  crew_done(e) { const r = crewEls[e.id]; if (!r) return; crewEnd(r, e.status, e); if (run) { const n = goingCrew().length; busy(n ? $t`${n} 个人在干活…` : $t('正在看结果…')); } },
   user(e) { unfinished = true; group = null; logEl.querySelector('.empty')?.remove(); addUser(e); chat.scrollTop = chat.scrollHeight; },
   thinking() { if (run && !live) busy($t('正在想…')); },
   delta(e) {
@@ -172,7 +201,8 @@ const handlers = {
     summarize(d.group); add(); if (run && !logEl.querySelector('.tool.going')) busy($t('正在想下一步…')); },
   approval(e) { if (document.querySelector('#term.max:not([hidden])')) toast($t('助手在等你确认，还原终端就能看到'));
     clearLive();
-    const c = el('div', 'ask'), sid = cur.id, k = e.detail.kind;
+    const c = el('div', 'ask'), sid = e.sid || cur.id, k = e.detail.kind;
+    if (e.who) c.append(el('div', 'note', $t`${e.who} 想做这一步`));
     c.append(el('b', '', k === 'command' ? $t('要执行这条命令吗？') : k === 'diff' ? $t`要改 ${e.detail.path} 吗？` : e.tool === 'fetch_url' ? $t('要打开这个网页吗？') : e.tool === 'read_file' ? $t('这个文件可能有密钥，要读取吗？') : $t`要使用 ${e.tool} 吗？`));
     c.append(k === 'diff' ? diffView(e.detail.diff) : el('pre', 'out', k === 'command' ? e.detail.command : e.detail.args.url || e.detail.args.path || JSON.stringify(e.detail.args, null, 2)));
     if (e.detail.guess) c.append(el('div', 'guess', $t('这个网址不是你给的，也不在搜索结果里，可能是助手猜的。看清楚域名再决定。')));
@@ -182,7 +212,7 @@ const handlers = {
     const row = el('div', 'row'), why = el('input'); why.placeholder = $t('拒绝的话，可以写原因'); why.setAttribute('aria-label', $t('拒绝原因'));
     const btn = (t, choice, cls) => { const b = el('button', cls, t); b.onclick = guard(() => api('POST', `/sessions/${sid}/approvals/${e.id}`, { choice, reason: why.value })); return b; };
     row.append(btn($t('允许'), 'once', 'pri')); if (e.session_label) row.append(btn($tr(e.session_label), 'session'));
-    if (e.all_label) { const b = btn($tr(e.all_label), 'all'); b.title = $t('外面的网站都直接打开；本机和局域网地址仍会问你。只对这个对话有效'); row.append(b); }
+    if (e.all_label) { const b = btn($tr(e.all_label), 'all'); b.title = e.tool === 'run_command' ? $t('只限这个对话的文件夹，包括改和删；要联网、动别处或动 .git 的仍会问你') : $t('外面的网站都直接打开；本机和局域网地址仍会问你。只对这个对话有效'); row.append(b); }
     if (e.tool === 'write_file' && e.detail.new) { const t = btn($t('放到 .tmp'), 'scratch'); t.title = $t('只是临时用的文件，别放进我的文件夹'); row.append(t); }
     row.append(why, btn($t('拒绝'), 'deny')); c.append(row); askEls[e.id] = c; add(c); chat.scrollTop = chat.scrollHeight;
   },
@@ -197,7 +227,7 @@ const handlers = {
   notice(e) { clearLive(); group = null; add(el('div', 'notice', $tr(e.text))); },
   error(e) { clearLive(); add(el('div', 'error', $t('出错了：') + $tr(e.text))); },
   done(e) {
-    clearLive(); idle(); unfinished = false; window.files?.refresh();
+    clearLive(); idle(); unfinished = false; window.files?.refresh(); for (const r of goingCrew()) crewEnd(r, 'stopped');
     for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going');
     if (e.status) addEnd(e.status, { ok: $t('已结束'), stopped: $t('已停止'), error: $t('出错了，没做完') }[e.status] + ' · ' + facts(e.secs, e.steps) + (e.sent ? ` · ↑ ${short(e.sent)} ↓ ${short(e.got)}` : ''));
     const x = logEl.lastElementChild?.firstChild; if (e.status && e.sent && x) x.title = $t`这次回复用的 token：输入 ${e.sent.toLocaleString('en-US')}，输出 ${e.got.toLocaleString('en-US')}。每一步都要把前面的内容重新发一遍，所以步数越多越大`;
@@ -210,10 +240,10 @@ const handlers = {
     if (e.pending) for (const id in askEls) if (!e.pending.includes(id)) handlers.approval_done({ id });   // 上次退出时没处理的确认
     $('#send').hidden = on; $('#stop').hidden = !on;
     if (on) {
-      busy(state === 'waiting' ? $t('等你确认') : run && !run.node.classList.contains('wait') ? '' : [...logEl.querySelectorAll('.tool.going')].pop()?.doing || $t('正在想…'), state === 'waiting');
+      busy(state === 'waiting' ? $t('等你确认') : run && !run.node.classList.contains('wait') ? '' : [...logEl.querySelectorAll('.tool.going')].pop()?.doing || (goingCrew().length ? $t`${goingCrew().length} 个人在干活…` : $t('正在想…')), state === 'waiting');
       if (e.started) { run.started = e.started; run.steps = e.steps; tick(); }
     } else {
-      idle();
+      idle(); for (const r of goingCrew()) crewEnd(r, 'stopped');
       if (unfinished) { unfinished = false; for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going'); addEnd('error', $t('中途断开了，没做完。发「继续」可以接着做')); }
     }
     list();
@@ -222,20 +252,22 @@ const handlers = {
 function count(n) { chgCount += n; $('#nchg').textContent = chgCount || ''; $('#showchanges').hidden = !chgCount; window.files?.drawTabs(); }
 
 function reset() {
-  es?.close(); es = null; seq = 0; live = null; group = null; idle(); unfinished = false; toolEls = {}; askEls = {}; chgEls = {}; chgCount = 0; showUsage(); state = 'idle'; document.body.classList.remove('working');
+  es?.close(); es = null; seq = 0; live = null; group = null; idle(); unfinished = false; toolEls = {}; crewEls = {}; crewBox = null; askEls = {}; chgEls = {}; chgCount = 0; showUsage(); state = 'idle'; document.body.classList.remove('working');
   logEl.replaceChildren(); $('#chglist').replaceChildren(); count(0); $('#send').hidden = false; $('#stop').hidden = true;
 }
 function heading() {
+  const up = cur?.parent; $('#upbtn').hidden = !up || !!window.dash?.on(); $('#assistant').hidden = !!up;
   if (window.dash?.on()) return;
   $('#title').textContent = titled(cur?.title); const w = cur?.workspace || draftWs;
   $('#ws').textContent = tilde(w || ''); $('#ws').title = w + (cur || draftProject ? $t('\n点击浏览') : $t('\n点击更换'));
 }
-let visiting = false;      // 从访达打开文件时临时用它所在的文件夹，下一个新对话就换回来
-function visit(folder) { draft(); draftWs = folder; visiting = true; draftSetup.folders = []; heading(); window.files.setupChanged(); }
+// 从访达打开文件时临时用它所在的文件夹
+function visit(folder) { draft(); draftWs = folder; draftSetup.folders = []; heading(); window.files.setupChanged(); }
 function draft(p) { window.voice?.moved(undefined);
   window.dash?.hide();
   // 项目里的新对话：沿用项目的文件夹、工具、助手和模型
-  cur = null; draftSetup = { folders: p?.folders || [], tools: p?.tools || null, project: p?.id || null }; reset(); draftWs = p ? p.workspace : draftProject || visiting ? info.default_workspace : draftWs || info.default_workspace; draftProject = p || null; visiting = false; history.replaceState(null, '', location.pathname); heading();
+  cur = null; draftSetup = { folders: p?.folders || [], tools: p?.tools || null, project: p?.id || null }; reset(); draftWs = p ? p.workspace : info.default_workspace; draftProject = p || null;      // 不在项目里的新对话总是从默认文件夹开始，不沿用上一个的
+  history.replaceState(null, '', location.pathname); heading();
   const a = info.assistants.some(x => x.id === p?.assistant) ? p.assistant : info.default_assistant;
   $('#assistant').value = a; pickModel(a); if (p?.model && [...$('#model').options].some(o => o.value === p.model)) $('#model').value = p.model; window.files?.setupChanged();
   const e = el('div', 'empty'); e.append(hello(), el('h1', '', p ? $t`在「${p.name}」里做点什么？` : $t('想做点什么？')), el('p', 'note', $t('助手只能读写上方选的文件夹。改文件、跑命令之前会先问你。'))); logEl.append(e);
@@ -273,6 +305,8 @@ const send = guard(async () => {
 });
 input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } };
 $('#send').onclick = send; $('#stop').onclick = guard(() => api('POST', `/sessions/${cur.id}/stop`));
+$('#upbtn').onclick = () => openKid(cur.parent);
+for (const b of [$('#home'), $('#home2')]) { b.append(pface()); b.onclick = () => window.dash.show(); }
 $('#new').onclick = () => draft(); $('#menu').onclick = () => document.body.classList.toggle('noside');
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'KeyE') { e.preventDefault(); $('#showpanel').click(); } if ((e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) && e.key === 'n') { e.preventDefault(); draft(); } });
 $('#showchanges').onclick = () => window.files.show('changes');
@@ -311,6 +345,7 @@ window.pda = {
   // 下拉框：第一项是「跟随默认」
   options(sel, xs, none, value) { sel.replaceChildren(...[{ id: '', name: none }, ...xs].map(x => { const o = el('option', '', x.name); o.value = x.id; return o; })); sel.value = value || ''; if (sel.selectedIndex < 0) sel.value = ''; },
   modelOptions(sel, none, value) { const o = el('option', '', none); o.value = ''; sel.replaceChildren(o, ...[...$('#model').children].map(n => { const c = n.cloneNode(true); if (c.dataset.src) c.label = c.dataset.label; for (const o of c.matches('option') ? [c] : c.children) { o.disabled = false; o.textContent = o.dataset.label ?? o.textContent; } return c; })); if (value && ![...sel.options].some(x => x.value === value)) { const e = el('option', '', value.split('::').pop()); e.value = value; sel.append(e); } sel.value = value || ''; },
+  useAssistant(id) { if (cur || window.dash?.on()) draft(); $('#assistant').value = id; $('#assistant').onchange(); },
   sendText, state: () => state, open: openSession, draft, visit, heading, current: () => cur, draftProject: () => draftProject, info: () => info,
   renamed(s) { if (cur?.id === s.id) { cur = { ...cur, title: s.title, project: s.project }; heading(); } },
   async saveSetup(p) {
@@ -336,6 +371,7 @@ async function loadInfo() {
   info = await api('GET', '/info');
   const fill = (s, xs, label) => { const v = s.value; s.replaceChildren(...xs.map(x => { const o = el('option', '', label(x)); o.value = x.id; return o; })); if (xs.some(x => x.id === v)) s.value = v; };
   fill($('#assistant'), info.assistants, a => a.name);
+  const orgs = [...$('#assistant').options].filter(o => o.value.startsWith('org:')); if (orgs.length) { const g = el('optgroup'), v = $('#assistant').value; g.label = $t('团队'); g.append(...orgs); $('#assistant').append(g); $('#assistant').value = v; }
   const s = $('#model'), v = s.value, opt = (m, t) => { const o = el('option', '', t + (m.ready ? '' : $t('（缺密钥）'))); o.value = m.id; return o; };
   s.replaceChildren(...info.sources.map(src => {
     const ms = info.models.filter(m => m.source === src.id && (m.ready || m.id === cur?.model || m.id === info.default_model));   // 没填密钥的用不了，不列出来
@@ -351,7 +387,7 @@ async function loadInfo() {
 guard(async () => {
   if (document.readyState !== 'complete') await new Promise(r => addEventListener('load', r, { once: true }));      // 等其他脚本都就位，不然数据先到时会用到还没有的东西
   await loadInfo();
-  const id = location.hash.slice(1), old = id && (await api('GET', '/sessions')).find(s => s.id === id);   // 重启后回到原来的对话
+  const id = location.hash.slice(1), old = id && id !== 'dash' && await api('GET', '/sessions/' + encodeURIComponent(id)).catch(() => null);   // 重启后回到原来的对话
   if (old) { openSession(old); list(); } else {
     const fresh = !id && !sessionStorage.started && (await api('GET', '/panels').catch(() => ({}))); draft();      // 刚打开应用：有面板就先看看板。界面刷新、引擎重启不算
     if (id === 'dash' || (Array.isArray(fresh) ? fresh : fresh?.panels || []).length) window.dash.show();

@@ -21,7 +21,7 @@ class Store:
             enabled INTEGER, next REAL, last REAL, last_session TEXT, error TEXT, created REAL);
         """)
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(sessions)")}
-        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER"), ("usage", "TEXT")):          # 旧数据库补上新列
+        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER"), ("usage", "TEXT"), ("parent", "TEXT"), ("job", "TEXT")):          # 旧数据库补上新列
             if col not in have:
                 self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {kind}")
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(panels)")}
@@ -96,6 +96,12 @@ class Store:
             u = self.usage(id) or {"sent": 0, "got": 0, "cached": 0}
             u = {"sent": u["sent"] + sent, "got": u["got"] + got, "cached": u["cached"] + cached, "last": sent, "size": size, "parts": parts}
             self.q("UPDATE sessions SET usage=? WHERE id=?", json.dumps(u), id)
+
+    def add_spent(self, id, sent, got, cached):
+        """派出去的人用掉的，也算到上级对话的累计里；不影响「最近一次」。"""
+        with self.lock:
+            u = {"sent": 0, "got": 0, "cached": 0, "last": 0, "size": 1, "parts": None, **(self.usage(id) or {})}
+            self.q("UPDATE sessions SET usage=? WHERE id=?", json.dumps({**u, "sent": u["sent"] + sent, "got": u["got"] + got, "cached": u["cached"] + cached}), id)
 
     def add_event(self, session, data):
         with self.lock:
