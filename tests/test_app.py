@@ -15,6 +15,14 @@ URL = fake_llm.start()
 def call(name, **args): return {"name": name, "args": args}
 
 
+def with_films() -> str:
+    """默认配置加上一个外部工具服务和用它的助手。"""
+    c = yaml.safe_load((Path(config.__file__).parent / "default_config.yaml").read_text())
+    c["mcp"] = {"films": {"import_from": "claude_desktop"}}; c["assistants"].append({"id": "film", "name": "拍片", "instruction": "x", "tools": ["files", "web", "custom", "mcp:films"]})
+    c["permissions"] = {"films_get_*": "auto", **c["permissions"]}
+    return yaml.safe_dump(c, allow_unicode=True, sort_keys=False)
+
+
 def run(fn, tmp_path, **override):
     async def go():
         config.init_home()
@@ -157,7 +165,7 @@ def test_mcp(tmp_path):
             ev, asked = await turn(e, sid, call("films_get_guide"), call("films_start_generation", title="片子"), "完", choices=[("once",)])
             assert asked == 1 and "指南内容" in results(ev)[0] and "已开始 片子" in results(ev)[1]
             assert any("gone 没连上" in x["text"] for x in ev if x["type"] == "notice")
-    run(go, tmp_path, assistants=a, mcp=m)
+    run(go, tmp_path, assistants=a, mcp=m, permissions={"films_get_*": "auto", "*": "ask"})
 
 
 def test_model_down(tmp_path):
@@ -295,9 +303,9 @@ def test_server_dies_midway(tmp_path):
 
 def test_abilities(tmp_path):
     from pda import abilities
-    config.init_home(); c = config.parse((Path(config.__file__).parent / "default_config.yaml").read_text())
+    config.init_home(); c = config.parse(with_films())
     got = lambda off=(): {x["name"]: x for g in abilities.listing(c, off)["groups"] for x in g["items"]}
-    a = got(); assert a["读文件"]["mode"] == "auto" and a["写和改文件"]["mode"] == "ask" and "搜索服务" in a["搜索网络"]["broken"] and a["films"]["mode"] == "mixed" and a["films"]["who"] == ["出片"]
+    a = got(); assert a["读文件"]["mode"] == "auto" and a["写和改文件"]["mode"] == "ask" and "搜索服务" in a["搜索网络"]["broken"] and a["films"]["mode"] == "mixed" and a["films"]["who"] == ["拍片"]
     assert "写稿" not in a["执行命令"]["who"] and a["读文件"]["who"] == [] and not got({"write_file"})["写和改文件"]["on"]
     names = {f.__name__ for f in tools.file_tools(None, None) + tools.shell_tools(None, c.shell) + tools.web_tools(config.Search(provider="tavily"))}
     assert names == {n for _, _, ns, _ in abilities.BASIC for n in ns}              # 以后加了工具，这里会提醒补上说明
@@ -652,8 +660,7 @@ def test_default_workspace_follows_repo():
 
 
 def test_config_errors():
-    good = (Path(config.__file__).parent / "default_config.yaml").read_text()
-    c = config.parse(good)
+    good = with_films(); c = config.parse(good)
     assert c.permission("films_get_guide") == "auto" and c.permission("films_start_generation") == "ask" and c.permission("run_command") == "ask"
     for bad in (good.replace("default_model: local", "default_model: nope"), good.replace("mcp:films", "mcp:nope"), "", "a: [")  :
         with pytest.raises(Exception): config.parse(bad)
@@ -777,7 +784,7 @@ def test_switch_language():
 
 
 def test_release_config(monkeypatch):
-    """安装包里的默认配置：能加载，不带我自己的局域网地址和 Films。"""
+    """默认配置：能加载，只连本机，没有带着谁的个人设置。"""
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "pack"))
     import stage
     c = config.parse(stage.generic((Path(config.__file__).parent / "default_config.yaml").read_text("utf-8")))
@@ -1167,4 +1174,28 @@ def test_stop_one_and_resume(tmp_path):
             for was in ({"tries": 2, "at": time.time(), "inbox": []}, {"tries": 0, "at": time.time() - 90000, "inbox": []}):
                 e2.store.put("going", {s: was}); e2.resume(); assert not e2.runs and "没有自动接着做" in ev("notice")[-1]["text"] and not going()
         finally: await e2.close()
+    run(go, tmp_path)
+
+
+def test_customize_page(tmp_path):
+    """CUSTOMIZE 里的例子要能直接用。"""
+    import re, yaml
+    from pathlib import Path
+    from pda import config, org, panels, tools
+    root = Path(__file__).parent.parent
+    async def go(e, sid):
+        for page in ("CUSTOMIZE.md", "CUSTOMIZE.en.md"):
+            t = (root / page).read_text("utf-8"); blocks = re.findall(r"```(yaml|markdown|python)\n(.*?)```", t, re.S); assert len(blocks) == 5
+            bot, skill, tool, panel, team = [b for _, b in blocks]
+            cfg = yaml.safe_load((root / "pda/default_config.yaml").read_text("utf-8")); cfg["assistants"] += yaml.safe_load(bot); assert config.Config.model_validate(cfg).assistants[-1].id == "contracts"
+            for rel, body in (("skills/weekly-report/SKILL.md", skill), ("tools/mine.py", tool), ("panels/mine.py", panel), ("orgs/launch.yaml", team)):
+                p = config.HOME / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(body, "utf-8")
+            bad = []; assert "weekly-report" in e.skill_names(bad.append) and "weekly-report" not in str(bad)
+            fs, errors = tools.custom_tools(); f = next(x for x in fs if x.__name__ == "workdays_left"); assert not errors and f(2000, 1, 1) == {"days": 0}
+            r = await panels.script({"script": "mine.today"}, None); assert "metrics" in r and "markdown" in r
+            assert org.load("launch") and "launch" in org.everything()[0]
+            for f in re.findall(r"`((?:pda|desktop|assets|pack)/[\w./-]+|make-app\.command)`", t): assert (root / f).exists(), f
+            for a in re.findall(r"\]\(#([^)]+)\)", t): assert a in {re.sub(r"[^\w\s-]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^## (.+)$", t, re.M)}, a
+        for d in ("tools/mine.py", "panels/mine.py", "orgs/launch.yaml", "skills/weekly-report/SKILL.md"): (config.HOME / d).unlink()
+        (config.HOME / "skills/weekly-report").rmdir()
     run(go, tmp_path)

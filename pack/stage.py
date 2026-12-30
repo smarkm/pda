@@ -1,5 +1,5 @@
 """备好要装进安装包的东西，放在 build/ 里：代码、自带的 Python 和依赖。由 make-dmg.command 调用。"""
-import argparse, json, os, re, shutil, subprocess, sys
+import argparse, json, os, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT, PY = Path(__file__).resolve().parents[1], "3.13"
@@ -9,20 +9,10 @@ DROP = ("include", "share", "lib/tcl*", "lib/tk*", "lib/libtcl*", "lib/libtk*", 
 
 
 def generic(text: str) -> str:
-    """把默认配置里只适合我自己的部分换成通用的：局域网里的模型地址、Films 和用它的出片助手。"""
-    def cut(pattern, to=""):
-        nonlocal text
-        text, n = re.subn(pattern, to, text, flags=re.M | re.S)
-        assert n, "default_config.yaml 变了，改一下 pack/stage.py：" + pattern
-    cut(r"^  - id: video\n.*?(?=^# -)", "\n")
-    cut(r"^# 默认从 Claude 桌面版的配置里.*?\n")
-    cut(r"^mcp:\n  films:\n    import_from: claude_desktop\n", "mcp: {}\n")
-    cut(r"^  films_[^\n]*\n")
-    cut(r"http://llm\.local:11434", "http://127.0.0.1:11434")
-    cut("不写就用仓库里的 workspace/", "不写就用个人文件夹里的 PDA")
-    for word in ("films", "Films", "studio.local", "小店"):
-        assert word not in text, word
-    return text
+    """安装包里没有仓库，默认工作文件夹的说明要换一下。"""
+    old = "不写就用仓库里的 workspace/"
+    assert old in text, "default_config.yaml 变了，改一下 pack/stage.py"
+    return text.replace(old, "不写就用个人文件夹里的 PDA")
 
 
 def version() -> str:
@@ -33,6 +23,8 @@ def code(out: Path):
     skip = shutil.ignore_patterns("__pycache__", ".DS_Store", "node_modules")
     shutil.copytree(ROOT / "pda", out / "code/pda", ignore=skip)
     cfg = out / "code/pda/default_config.yaml"; cfg.write_text(generic(cfg.read_text(encoding="utf-8")), encoding="utf-8")
+    for f in ("LICENSE", "NOTICE", "THIRD_PARTY.md"):
+        shutil.copy(ROOT / f, out / "code")
     (out / "code/assets/logo").mkdir(parents=True); shutil.copy(ROOT / "assets/logo/pda-icon-1024.png", out / "code/assets/logo")
     shutil.copytree(ROOT / "desktop", out / "app/desktop", ignore=shutil.ignore_patterns("node_modules", "package*.json", "icon.icns", "__pycache__", ".DS_Store"))
     (out / "app/package.json").write_text(json.dumps({"name": "pda", "productName": "PDA", "version": version(), "description": "Personal Digital Assistant", "author": {"name": "PDA", "email": "noreply@example.com"}, "homepage": "https://github.com/OWNER/PDA", "desktopName": "pda.desktop", "main": "desktop/main.js"}, indent=2))

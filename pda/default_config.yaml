@@ -14,7 +14,7 @@ models:
   - id: local
     name: 本地 GLM
     model: ollama_chat/glm-4.7-flash
-    api_base: http://studio.local:11434
+    api_base: http://127.0.0.1:11434
     context: 32768            # 同时会作为 Ollama 的 num_ctx
   # 其他模型在「设置 → 模型 → 添加模型服务」里加，会写到这里。手动写的例子：
   # - id: deepseek
@@ -57,24 +57,19 @@ assistants:
     instruction: |
       你是写稿助手。用自然、具体的中文，少用套话。
       事实和数字要有来源；没查到就说没查到。长稿保存成 Markdown 文件。
-  - id: video
-    name: 出片
-    tools: [files, web, custom, "mcp:films"]
-    instruction: |
-      你用 Films帮用户出片。第一次操作前先看它的使用指南。
-      先把分镜给用户过目，得到同意再开始生成。
 
 # ---------- MCP ----------
-# 默认从 Claude 桌面版的配置里读取 films 的启动方式。没找到的话，按下面注释手动写。
-mcp:
-  films:
-    import_from: claude_desktop
-  # 例子：
+# 外部工具服务。助手的 tools 里写 "mcp:名字" 才会用上
+mcp: {}
+  # 例子（用的时候去掉上面的 {}）：
   # something:
   #   command: npx
   #   args: ["-y", "some-mcp-server"]
   # remote:
   #   url: http://127.0.0.1:9000/mcp
+  # 已经在 Claude 桌面版里配过的，写同样的名字，直接沿用那边的启动方式：
+  # 名字:
+  #   import_from: claude_desktop
 
 # ---------- 权限 ----------
 # auto 直接执行；ask 先问我；deny 禁止。没写到的工具一律 ask。
@@ -87,9 +82,6 @@ permissions:
   list_skills: auto
   load_skill: auto
   load_skill_resource: auto
-  films_get_*: auto
-  films_list_*: auto
-  films_validate_*: auto
   "*": ask
 
 shell:

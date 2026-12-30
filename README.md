@@ -2,7 +2,7 @@
 
 # PDA
 
-**Personal Digital Assistant**，自己用的个人数字助手：写代码、出片、写稿、查资料、定时自动化。
+**Personal Digital Assistant**，自己用的个人数字助手：写代码、写稿、查资料、定时自动化。
 
 Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 
@@ -156,7 +156,7 @@ Google ADK 做引擎，模型、提示词、工具和权限都由你配置。
 | `pda/static/` 界面 | 只刷新界面 |
 | `desktop/` 外壳 | 整个应用重开（开着终端时会先问） |
 
-正在回复或等你确认时不会重启，做完再说。新代码加载不了时继续用旧版，并提示错误。重启后「本对话都允许」要重新点。
+正在回复或等你确认时不会重启，做完再说。新代码加载不了时继续用旧版，并提示错误。对话里点过的「都不问」重启后还有效。
 
 之后到「设置 → 密钥」里填密钥，再到「设置 → 模型」里看能不能连上。
 
@@ -188,7 +188,7 @@ zsh make-dmg.command
 
 - 只生成文件，不动你平时用的 PDA.app。两者共用 `~/.pda` 和同一个「只开一份」的限制，试用安装包前先退出平时的 PDA
 - 安装包里的代码是固定的，不会跟着仓库更新；改了代码要重新打
-- 默认配置会换成通用的：去掉 `studio.local`、Films 和出片助手（`pack/stage.py`）。对方的工作文件夹默认是 `~/PDA`
+- 对方的工作文件夹默认是 `~/PDA`
 - 不会打进去的：你的 `~/.pda`（对话、配置、技能、脚本）和钥匙串里的密钥
 
 没有证书时打的包，在别的 Mac 上会被系统拦下，要到「系统设置 → 隐私与安全性」点「仍要打开」。真要分发时：
@@ -209,6 +209,8 @@ zsh make-dmg.command
 截图在 `docs/img`（示例数据）。改了中文标题要重新生成标题字体，见 `docs/fonts.py`。字体 ZCOOL QingKe HuangYou、Fredoka、Figtree 均为 OFL 许可。
 
 ## 怎么定制
+
+想把它改成你自己的，先看 [CUSTOMIZE.md](CUSTOMIZE.md)：换脸和颜色、改助手、加技能、加工具、加看板面板、换团队，每样一个能直接用的例子。
 
 「设置 → 能力」列出助手能做什么：基础能力、技能、工具服务、自己写的工具。每项都能开关，关掉后所有对话都不再把它交给模型。清单按当前配置实时生成（`pda/abilities.py`）。
 
@@ -276,6 +278,14 @@ zsh make-dmg.command
     make-app.command     生成 PDA.app
 
 测试：`.venv/bin/pip install pytest && .venv/bin/python -m pytest tests`
+
+## 功能演进
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可
+
+[Apache License 2.0](LICENSE)。可以随意使用、修改、商用、再发布，不用征得同意；再发布时保留许可证和 `NOTICE`，改过的文件注明改过。随仓库分发的第三方文件见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
 ## 下一步：接 Codex CLI / OpenCode
 
