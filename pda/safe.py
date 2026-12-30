@@ -12,7 +12,8 @@ from . import tools
 from .config import HOME, Shell
 
 log = logging.getLogger("pda")
-WIDE = "这条命令没有问用户，是在安全模式里跑的：不能联网，只能写这个对话的文件夹，不能写 .git，看不到用户其他的个人文件。如果失败跟这些限制有关，在命令前加 ASK=1 重新执行，会先问用户"
+WIDE = "这条命令没有问用户，是在安全模式里跑的：不能联网，只能写这个对话的文件夹，不能写 .git，看不到用户其他的个人文件。没成功的话先检查命令本身；确实是因为这些限制，才在命令前加 ASK=1 重新执行，会先问用户"
+NOISE = re.compile(r"^.*(?:xcrun|xcode-select).*(?:cache|xcrun_db).*$", re.M)      # 系统自带的 python3、git 写不了缓存时的提醒，不影响结果
 SKIP = {"node_modules", ".git", ".venv", "venv", "site-packages", "__pycache__"}
 MAX_FILES = 200_000
 # 一看就要联网、或要动别的程序的，直接问，不用先白跑一次。猜错了也没关系：只是多问或多跑一次
@@ -36,7 +37,7 @@ def hidden() -> list[Path]:
 def runtimes() -> list[Path]:
     """装在个人文件夹里的 Python、Node，要能读到才能用。"""
     home = Path.home().resolve()
-    more = (".nvm", ".volta", ".bun/bin", ".pyenv", ".local/share/uv", ".local/share/fnm", ".local/share/mise", ".cargo/bin", ".local/bin")
+    more = ("Library/Python", ".local/lib", "miniconda3", "anaconda3", "miniforge3", ".rbenv", ".asdf", "Library/pnpm", ".deno/bin", ".nvm", ".volta", ".bun/bin", ".pyenv", ".local/share/uv", ".local/share/fnm", ".local/share/mise", ".cargo/bin", ".local/bin")
     all = {Path(p).resolve() for p in (sys.prefix, sys.base_prefix, *(home / m for m in more))}
     return sorted(p for p in all if p.is_dir() and p != home and not home.is_relative_to(p) and p != Path("/"))
 
@@ -136,7 +137,7 @@ async def execute(roots, cfg, command: str, wide=False) -> dict:
             argv = ["/usr/bin/sandbox-exec", "-p", mac_profile(roots, tmp, private, wide), "/bin/zsh", "-f", "-c", command]
         else:
             argv = [*linux_args(roots, tmp, private, wide), "/bin/bash", "-c", command]
-        env = {"TMPDIR": str(tmp), "TMPPREFIX": f"{tmp}/zsh", "MPLCONFIGDIR": str(roots.scratch / ".cache/matplotlib"), "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {"TMPDIR": str(tmp), "TMPPREFIX": f"{tmp}/zsh", "MPLCONFIGDIR": str(roots.scratch / ".cache/matplotlib"), "PYTHONDONTWRITEBYTECODE": "1", "xcrun_nocache": "1"}
         return await tools.spawn(roots, cfg, argv, command, env)
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -231,7 +232,15 @@ async def attempt(roots, cfg, command: str, wide=False) -> tuple[dict | None, st
         r = await execute(roots, cfg, command, wide)
     except (OSError, ValueError):
         return None, ""
-    blocked = BLOCKED.search(r.get("output", ""))
-    if blocked and r.get("exit_code"):
-        return None, "先试过，没做成：它要联网，或要动这个对话的文件夹以外的地方" if wide else "先在安全模式里试过，没做成：它要联网，或要读写 .tmp 以外的地方"
-    return {**r, "note": WIDE if wide else NOTE} if blocked or r.get("exit_code") or r.get("error") else r, ""
+    said = NOISE.sub("", r.get("output", ""))
+    blocked = BLOCKED.search(said)
+    if blocked:
+        line = said[said.rfind("\n", 0, blocked.start()) + 1:].split("\n", 1)[0].strip()[:200]
+        log.info("安全模式里被拦下：%s", line)
+    # 用户说过「改文件的都不问」：没成功就把原因交给模型自己改，真要出界时它会加 ASK=1 来问
+    if blocked and r.get("exit_code") and not wide:
+        return None, f"先在安全模式里试过，没做成：{line}"
+    if not (blocked or r.get("exit_code") or r.get("error")):
+        return r, ""
+    more = "。缺少的模块可能 PDA 自带的环境里有，换成 \"$DATA_PYTHON\" 再试" if re.search(r"No module named|ModuleNotFoundError", said) and "DATA_PYTHON" not in command else ""
+    return {**r, "note": (WIDE if wide else NOTE) + more}, ""

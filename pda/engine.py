@@ -107,7 +107,8 @@ class Skills(SkillToolset):
         """ADK 自带一段六百多 token 的英文说明，每次请求都带，还说脚本不能运行、不许用别的工具读技能文件，和这里的做法相反。改用 skill_note 里的。"""
 
 
-RELAY = {"tool", "approval", "approval_done", "change", "reverted", "crew", "crew_now", "crew_done"}
+STOPPED = "用户停掉的活不要原样再派：想一想他为什么停，能不能换个做法或者去掉这一块；拿不准就用一句话问他。"
+RELAY = {"tool", "approval", "approval_done", "change", "reverted", "crew", "crew_now", "crew_on", "crew_done"}
 
 
 class Run:
@@ -119,7 +120,9 @@ class Run:
         self.skill_note, self.used = "", {"sent": 0, "got": 0}
         self.seq, self.answer, self.marked, self.voice = None, "", False, False            # 用户那条消息的编号；最后的回答，给通知用
         self.roots = tools.Roots(session["workspace"], session["folders"])
-        self.kids, self.sent_out, self.status = set(), 0, ""       # 派出去还没回来的子对话；这次一共派了几件
+        self.sent_out, self.status = 0, ""                        # 这次一共派了几件
+        self.inbox, self.nudge = [], asyncio.Event()             # 干活时用户又说的话；总管在等人时，用来叫醒他
+        self.waiting = 0
         self.slots = asyncio.Semaphore(TOGETHER)
 
 
@@ -135,6 +138,15 @@ class Engine:
         self.listeners: dict[str, set] = {}
         self.placed: dict[str, dict] = {}      # 会话 → 它自己从 .tmp 放到外面的文件，之后可以换成新版
         self.up: dict[str, tuple | None] = {}
+        self.crew: dict[str, dict] = {}        # 对话 → 派出去还没做完的 {子对话: 任务}。总管回了话、这次回复结束了，他们照样继续
+        self.loose: set = set()                # 上面这些里，总管没在等的；做完要再叫他
+        self.back: dict[str, list] = {}        # 对话 → 已经交回、总管还没看的结果
+        self.last: dict[str, Run] = {}
+        self.ended: dict[tuple, dict] = {}     # (最上层对话, 谁) → 上一件活做得怎样，给团队状态用；重启就清空
+        self.halted: set[str] = set()         # 用户手动停掉的人
+        self.closing = False                  # 正在退出：断掉的活留着，下次启动接着做
+        self.wreck: dict[str, dict] = {}      # 上次退出时断掉的，等上级重新派活时告诉他
+        self.doing: dict[str, str] = {}        # 子对话 → 正在做什么
         self.local_slots: dict[str, asyncio.Semaphore] = {}      # 本地模型一次只让一个人用，免得内存不够
         self.toolsets: dict[str, tuple] = {}
         self.mcp_lock = asyncio.Lock()
@@ -168,6 +180,7 @@ class Engine:
         pid, job, who = up
         data = {k: v for k, v in data.items() if k != "seq"}
         if data["type"] == "tool":
+            self.doing[sid] = f"{data['name']} {str(next(iter(data['args'].values()), ''))[:120]}"
             data = {"type": "crew_now", "id": job, "name": data["name"], "args": data["args"]}
         elif data["type"] == "crew":
             data = {"by": job, **data}
@@ -180,7 +193,7 @@ class Engine:
     def asking(self, sid) -> list[str]:
         """这个对话和它派出去的人，正在等用户确认的。"""
         run = self.runs.get(sid)
-        return [*run.pending, *(x for k in run.kids for x in self.asking(k))] if run else []
+        return [*(run.pending if run else ()), *(x for k in self.crew.get(sid, ()) for x in self.asking(k))]
 
     def notify_on(self) -> dict:
         return {"wait": True, "done": True, "schedule": True, **self.store.get("notify", {})}
@@ -198,15 +211,14 @@ class Engine:
             self.notify({"id": s["id"], "kind": kind, "title": ("等你确认：" if kind == "wait" else "") + title, "body": " ".join(text.split())[:180]})
 
     def state(self, sid):
-        run = self.runs.get(sid)
-        return "idle" if not run else "waiting" if self.asking(sid) else "running"
+        return "idle" if sid not in self.runs and not self.crew.get(sid) else "waiting" if self.asking(sid) else "running"
 
     def apply_proxy(self):
         net.apply_proxy([*(m.api_base for m in self.cfg.models), *(s.url for s in self.cfg.mcp.values()), self.cfg.search.url])
 
     def status(self, sid):
         run = self.runs.get(sid)
-        return {"type": "state", "state": self.state(sid), **({"started": run.started, "steps": run.steps} if run else {}), "usage": self.store.usage(sid)}
+        return {"type": "state", "state": self.state(sid), **({"started": run.started, "steps": run.steps} if run else {}), "crew": len(self.crew.get(sid, ())), "free": not run, "queue": run.inbox if run else [], "grants": sorted(self.grants(sid) & {"write", "cmd:files", "web:public"}), "usage": self.store.usage(sid)}
 
     def who(self, id):
         """助手，或者架构里的一个人。"""
@@ -326,7 +338,7 @@ class Engine:
             if g == "files":
                 out += tools.file_tools(run.roots, on_change, min(40000, int(context * .6)))      # 一次别占掉小模型太多上下文
             elif g == "shell":
-                out += tools.shell_tools(run.roots, self.cfg.shell)
+                out += tools.shell_tools(run.roots, self.cfg.shell, "cmd:files" in self.grants(sid))
             elif g == "web":
                 out += tools.web_tools(self.cfg.search)
             elif g == "custom":
@@ -354,6 +366,21 @@ class Engine:
         return [t for t in out if not hasattr(t, "__name__") or abilities.tool_id(t.__name__) not in off]
 
     # ---- 执行前确认 ----
+    def grants(self, sid) -> set:
+        """这个对话里用户说过「不用再问」的。存在数据库里，重启后还算数；派出去的人和总管共用。"""
+        if sid not in self.allowed:
+            s = self.store.session(sid)
+            self.allowed[sid] = self.grants(s["parent"]) if s and s["parent"] else set(json.loads((s and s["allowed"]) or "[]"))
+        return self.allowed[sid]
+
+    def grant(self, sid, *names, off=False):
+        g = self.grants(sid)
+        g.difference_update(names) if off else g.update(names)
+        while up := self.parent(sid):
+            sid = up[0]
+        self.store.q("UPDATE sessions SET allowed=? WHERE id=?", json.dumps(sorted(g)), sid)
+        self.emit_state(sid)
+
     def scope(self, run, name, args):
         """返回 (「本会话都允许」记住的范围, 给用户看的说明)。None 表示每次都要问。"""
         if name in ("write_file", "edit_file"):
@@ -367,7 +394,7 @@ class Engine:
             return "write", "本对话都允许改文件"
         if name == "run_command":
             cmd = args.get("command", "")
-            return "cmd:" + cmd + ("\0" + run.roots.scratch_state() if tools.SCRATCH in cmd else ""), "本对话都允许这条命令"
+            return "cmd:" + cmd + ("\0" + run.roots.scratch_state() if tools.SCRATCH in cmd else ""), "同样的命令不再问"
         if name == "fetch_url":
             host = urlparse(args.get("url", "")).hostname or ""
             return "host:" + host, f"本对话都允许 {host}"
@@ -387,8 +414,8 @@ class Engine:
         if name in ("write_file", "edit_file") and run.roots.in_scratch(args.get("path", "")):
             return None                                     # 只是写临时文件，不打扰用户；执行时会问
         scope, label = (None, "") if sensitive else self.scope(run, name, args)
-        granted = self.allowed.get(sid, ())
-        if scope and (scope in granted or scope.split(":")[0] + ":*" in granted):
+        granted = self.grants(sid)
+        if scope and (scope in granted or scope.split(":")[0] + ":*" in granted or scope == "write" and "cmd:files" in granted):
             return None
         public = name == "fetch_url" and not net.is_lan(urlparse(args.get("url", "")).hostname or "localhost")
         if public and "web:public" in granted:              # 只管外面的网站；本机和局域网地址（路由器、NAS 之类）照旧问
@@ -431,11 +458,11 @@ class Engine:
             args["path"] = f"{tools.SCRATCH}/{Path(args['path']).name}"      # 用户改成放进临时文件夹
             return None
         if choice == "session" and scope:
-            self.allowed.setdefault(sid, set()).add(scope)
+            self.grant(sid, scope)
         if choice == "all" and public:
-            self.allowed.setdefault(sid, set()).add("web:public")
+            self.grant(sid, "web:public")
         if choice == "all" and name == "run_command":
-            self.allowed.setdefault(sid, set()).add("cmd:files")
+            self.grant(sid, "cmd:files")
         return None
 
     def emit_state(self, sid):
@@ -462,6 +489,8 @@ class Engine:
     async def redo(self, sid, seq, text):
         """回到某条用户消息之前，用 text 重新来。模型看到的历史一起回退；改过的文件不动。"""
         s, rows = self.ready(sid), self.store.events(sid)
+        if self.crew.get(sid):
+            raise RuntimeError("还有人在干活，先停掉或等他们做完")
         me = next((x for x in rows if x["seq"] == seq and x["type"] == "user"), None)
         if not me:
             raise RuntimeError("找不到这条消息，刷新后再试")
@@ -503,15 +532,191 @@ class Engine:
         s = self.ready(sid)
         if s["title"] == "新对话":
             self.store.q("UPDATE sessions SET title=? WHERE id=?", " ".join(text.split())[:40], sid)
-        run = self.runs[sid] = Run(s)
+        self.begin(s, text, {"type": "user", "text": text}, voice)
+
+    def begin(self, s, text, event, voice=False):
+        sid = s["id"]
+        run = self.runs[sid] = self.last[sid] = Run(s)
         run.voice = voice
-        run.seq = self.emit(sid, {"type": "user", "text": text})
+        self.keep(sid, s)
+        run.seq = self.emit(sid, event)
         run.task = asyncio.create_task(self._run(run, text))
         self.emit_state(sid)
 
+    def say(self, sid, text, voice=False):
+        """用户说一句。正忙着就先收下：总管在等人时马上叫他来回话，其他时候做完这一条再接着做。"""
+        run = self.runs.get(sid)
+        if not run:
+            return self.send(sid, text, voice)
+        run.inbox.append(text)
+        self.keep(sid, run.session)
+        if run.waiting:
+            run.nudge.set()
+        self.emit_state(sid)
+
+    def after(self, sid, run=None):
+        """一次回复结束，或派出去的人做完了：看看接下来该做什么。"""
+        if self.closing:
+            return
+        self._after(sid, run)
+        if self.state(sid) == "idle":
+            self.keep(sid, None)
+
+    def _after(self, sid, run):
+        if sid in self.runs or sid in self.redoing:
+            return
+        try:
+            if run and run.inbox and run.status != "stopped":
+                return self.send(sid, "\n".join(run.inbox))
+            cut = any(x.get("stopped_by_user") for x in self.back.get(sid, ()))
+            if (cut or not self.crew.get(sid)) and (got := self.back.pop(sid, None)):
+                names, left = "、".join(x["to"] for x in got), self.still(sid, self.crew.get(sid, {}))
+                more = f"\n还没做完的人：{json.dumps(left, ensure_ascii=False)}。他们会继续，做完你会再收到结果；要接着等就用空的 jobs 调用 assign。" if left else ""
+                return self.begin(self.ready(sid), f"（系统消息，不是用户说的）你派出去的人交回了结果：\n{json.dumps(got, ensure_ascii=False)}{more}\n{STOPPED if cut else ''}接着把用户要的事做完；都齐了就给出完整的回答。", {"type": "back", "who": names, **({"stopped": "、".join(x["to"] for x in got if x.get("stopped_by_user"))} if cut else {})})
+            # 重启后接手的：总管说完了，但断掉的活还有没安排的，提醒他一次
+            going = self.store.get("going", {})
+            if run and run.status == "ok" and not self.crew.get(sid) and (owed := going.get(sid, {}).get("owed")) and not going[sid].get("told"):
+                going[sid]["told"] = True
+                self.store.put("going", going)
+                return self.begin(self.ready(sid), f"（系统消息，不是用户说的）重启前断掉的活，还有这几件你没有安排：\n{json.dumps(owed, ensure_ascii=False)}\n现在用同样的 id 派下去做完。确实不用再做的，跟用户说明是哪件、为什么。", {"type": "resume", "n": len(owed), "more": True})
+        except RuntimeError as e:
+            self.emit(sid, {"type": "notice", "text": str(e)})
+        if not run:
+            self.emit_state(sid)
+
+    def keep(self, sid, s):
+        """记下哪些团队正在干活，程序重启后接着做；s 是 None 表示做完了。只记最上层的对话。"""
+        going = self.store.get("going", {})
+        if s is None:
+            if going.pop(sid, None):
+                self.store.put("going", going)
+        elif not s["parent"] and s["assistant"].startswith("org:"):
+            run = self.runs.get(sid)
+            going[sid] = {"tries": 0, **going.get(sid, {}), "at": time.time(), "inbox": run.inbox if run else []}
+            self.store.put("going", going)
+
+    def still(self, sid, kids) -> list[dict]:
+        return [{"to": self.store.session(k)["title"], "id": self.parent(k)[1], "seconds": round(time.time() - self.runs[k].started) if k in self.runs else 0, "doing": self.doing.get(k, "刚开始")} for k in kids]
+
+    def salvage(self, sid):
+        """上次退出时断在半路的：把没了结的步骤、确认、派出去的活都了结掉，并记下来给上级看。"""
+        rows = self.store.events(sid)
+        kids = {x["id"]: x for x in rows if x["type"] == "crew" and "by" not in x}      # 同一件活改过几次，看最后一次
+        ends = {x["id"]: x for x in rows if x["type"] == "crew_done"}
+        seen = max([0, *(x["seq"] for x in rows if x["type"] in ("user", "back", "resume"))])
+        cut, done = [], []
+        for id, x in kids.items():
+            if (z := ends.get(id)) and z["seq"] > x["seq"]:
+                if z["seq"] > seen and z["status"] == "ok":
+                    done.append({"to": x["who"], "id": id, "answer": tools.clip(z["answer"], 3000)})
+                continue
+            inner = self.salvage(x["sid"])
+            cut.append({"to": x["who"], "id": id, "task": tools.clip(x["task"], 600), "got_to": inner["last"] or "还没动手", **({"team": inner["cut"], "team_done": inner["done"]} if inner["cut"] or inner["done"] else {})})
+            self.emit(sid, {"type": "crew_done", "id": id, "status": "stopped", "answer": "", "why": "程序重启，断在这里"})
+        steps = [x for x in rows if x["type"] == "tool"]
+        over, asked = {x["id"] for x in rows if x["type"] == "tool_done"}, {x["id"] for x in rows if x["type"] == "approval_done"}
+        for x in rows:
+            if x["type"] == "approval" and "sid" not in x and x["id"] not in asked:
+                self.emit(sid, {"type": "approval_done", "id": x["id"], "choice": "deny"})
+            elif x["type"] == "tool" and x["id"] not in over:
+                self.emit(sid, {"type": "tool_done", "id": x["id"], "ok": False, "result": "程序重启，这一步断了"})
+        last = steps[-1] if steps else None
+        out = {"cut": cut, "done": done, "last": f"{last['name']} {str(next(iter(last['args'].values()), ''))[:160]}" + ("（没做完）" if last["id"] not in over else "") if last else ""}
+        if cut or done:
+            self.wreck[sid] = {"cut": cut, "done": done}
+        return out
+
+    def resume(self):
+        """启动时：上次没做完的团队，告诉总管断在哪，由他安排继续。"""
+        for sid, was in self.store.get("going", {}).items():
+            s = self.store.session(sid)
+            try:
+                if not s or sid in self.runs:
+                    if not s:
+                        self.keep(sid, None)
+                    continue
+                x = self.salvage(sid)
+                self.wreck.pop(sid, None)
+                again = {j["id"] for j in x["cut"]}
+                x["cut"] = [*(j for j in was.get("owed", []) if j["id"] not in again), *x["cut"]]      # 上次重启后还没来得及安排的，也算
+                for j in x["cut"]:
+                    if "team" in j and (k := next(iter(self.store.sessions("WHERE parent=? AND job=?", sid, j["id"])), None)):
+                        self.wreck[k["id"]] = {"cut": j["team"], "done": j["team_done"]}
+                if was["tries"] >= 2 or time.time() - was["at"] > 86400:      # 一重启就断的，或放了一天以上的，不自作主张
+                    self.keep(sid, None)
+                    self.emit(sid, {"type": "notice", "text": "上次没做完就断了，这次没有自动接着做。发「继续」就接着做。"})
+                    continue
+                self.ready(sid)
+                for t in was["inbox"]:
+                    self.emit(sid, {"type": "aside", "text": t})
+                self.store.put("going", {**self.store.get("going", {}), sid: {**was, "tries": was["tries"] + 1, "owed": x["cut"], "told": False}})
+                said = "用户断掉之前还说了：" + "\n".join(was["inbox"]) + "\n" if was["inbox"] else ""
+                text = f"（系统消息，不是用户说的）程序刚才重启，你和手下的活断在了半路。用户没有取消，现在由你安排接着做，不用问用户要不要继续。\n断掉的活：{json.dumps(x['cut'], ensure_ascii=False)}\n断掉前已经交回的结果：{json.dumps(x['done'], ensure_ascii=False)}\n{said}每一件没做完的都要有人接着做，一件都不要漏，全部做完再给用户完整的回答。要让他接着做，就用同样的 id 再派一次，他记得之前的过程；提醒他先核对已经改过的文件，不要重复做。其他没做完的步骤也接着做完。"
+                self.begin(s, text, {"type": "resume", "n": len(x["cut"])})
+                log.info("对话 %s 接着做上次断掉的：%d 件活，第 %d 次", sid[:8], len(x["cut"]), was["tries"] + 1)
+            except Exception as e:
+                log.exception("对话 %s 没能接着做", sid[:8])
+                self.keep(sid, None)
+                self.emit(sid, {"type": "notice", "text": f"上次没做完的没能接着做：{friendly(e)}"})
+
+    def halt(self, sid):
+        """用户按了停止。停的是派出去的人时，让他的上级马上知道。"""
+        up = self.parent(sid)
+        if not up or not (t := self.crew.get(up[0], {}).get(sid)):
+            return self.stop(sid)
+        self.halted.add(sid)
+        self.stop(sid) if sid in self.runs or self.crew.get(sid) else t.cancel()      # 还在排队的直接取消
+
+    async def hush(self, sid) -> bool:
+        """打断：只让他别说了，派出去的人接着干，做完会再叫他。他正在等人的话什么都不用停，返回 True。"""
+        run = self.runs.get(sid)
+        if not run or run.waiting:
+            return bool(run)
+        self.loose |= set(self.crew.get(sid, ()))
+        run.task.cancel()
+        await asyncio.wait({run.task})
+        return False
+
     def stop(self, sid):
+        """停掉这个对话，连同它派出去的人。"""
+        self.back.pop(sid, None)
+        for t in list(self.crew.get(sid, {}).values()):
+            t.cancel()
         if run := self.runs.get(sid):
             run.task.cancel()
+
+    def top(self, s) -> dict:
+        while s["parent"] and (up := self.store.session(s["parent"])):
+            s = up
+        return s
+
+    def busy_people(self, chat=None) -> list[dict]:
+        """架构里正在忙的人，和各人上一件活的结果。给了 chat 就只看那个对话的团队。"""
+        out, only = [], self.top(s)["id"] if chat and (s := self.store.session(chat)) else chat
+        for sid in dict.fromkeys([*self.runs, *self.crew, *(k for c in self.crew.values() for k in c)]):
+            s, run = self.store.session(sid), self.runs.get(sid)
+            if not s or not s["assistant"].startswith("org:") or (self.state(sid) == "idle" and not any(sid in c for c in self.crew.values())):
+                continue
+            state = "waiting" if run and run.pending else "team" if self.crew.get(sid) and (not run or run.waiting) else "running" if run else "queued"      # team：自己空着，等手下做完
+            root = self.top(s)
+            if only and root["id"] != only:
+                continue
+            out.append({"who": s["assistant"], "sid": sid, "state": state, "secs": round(time.time() - run.started) if run else None, "doing": self.doing.get(sid, "") if run else "", "chat": root["title"]})
+        now = {x["sid"] for x in out}
+        for (root, who), x in list(self.ended.items()):
+            if x["sid"] in now or (only and root != only):
+                continue
+            if not (up := self.store.session(root)) or not self.store.session(x["sid"]):      # 对话删掉了
+                self.ended.pop((root, who))
+                continue
+            out.append({"who": who, "sid": x["sid"], "state": x["state"], "ago": round(time.time() - x["at"]), "doing": "", "chat": up["title"]})
+        return out
+
+    async def settle(self, sid):
+        """等到这个对话彻底安静：没在回复，派出去的人也都回来了。"""
+        while busy := [*([self.runs[sid].task] if sid in self.runs else []), *self.crew.get(sid, {}).values()]:
+            await asyncio.wait(busy)
+            await asyncio.sleep(0)                          # 让收尾的回调先跑
 
     async def _run(self, run, text):
         sid = run.session["id"]
@@ -528,13 +733,20 @@ class Engine:
         finally:
             self.runs.pop(sid, None)
             run.status = status
+            if self.closing:
+                return
+            if run.session["assistant"].startswith("org:"):
+                self.ended[self.top(run.session)["id"], run.session["assistant"]] = {"sid": sid, "state": status, "at": time.time()}
+            if not run.session["parent"]:
+                self.last.pop(sid, None)
             log.info("对话 %s 结束：%s，%.0f 秒，%d 步，模型 %s%s", sid[:8], {"ok": "正常", "stopped": "已停止", "error": "出错"}[status], time.time() - run.started, run.steps, run.session["model"], "，定时任务" if run.session["task"] else "")
             if status != "stopped":
                 self.tell(run, "done", run.answer or "做完了")
-            self.emit(sid, {"type": "done", "status": status, "secs": round(time.time() - run.started), "steps": run.steps, **run.used})
+            self.emit(sid, {"type": "done", "status": status, "secs": round(time.time() - run.started), "steps": run.steps, "crew": len(self.crew.get(sid, ())), **run.used})
             if not self.listeners.get(sid):          # 没人在看，标成未读
                 self.store.q("UPDATE sessions SET unread=1 WHERE id=?", sid)
             self.emit_state(sid)
+            self.after(sid, run)
 
     async def _turn(self, run, text):
         import datetime
@@ -602,9 +814,40 @@ class Engine:
             """派活给手下的人。一次给多件会同时做；等全部做完才返回每个人的结果。
 
             Args:
-                jobs: 要派的活
+                jobs: 要派的活。给空列表表示不派新的，接着等还没做完的人
             """
-            return {"results": await asyncio.gather(*(self.dispatch(run, m, people, j if isinstance(j, org.Job) else org.Job.model_validate(j)) for j in jobs))}
+            out, mine = [], {k: t for k, t in self.crew.get(sid, {}).items() if k in self.loose}
+            self.loose -= set(mine)
+            for j in jobs:
+                kid, answer = self.hire(run, m, people, j if isinstance(j, org.Job) else org.Job.model_validate(j))
+                if kid:
+                    mine[kid] = answer
+                else:
+                    out.append(answer)
+            run.waiting += 1
+            nudge = asyncio.create_task(run.nudge.wait())
+            if run.inbox:
+                run.nudge.set()
+            try:
+                while (left := {t for t in mine.values() if not t.done()}) and not nudge.done():
+                    await asyncio.wait({nudge, *left}, return_when=asyncio.FIRST_COMPLETED)
+                    if any(t.done() and not t.cancelled() and t.result().get("stopped_by_user") for t in mine.values()):
+                        break                      # 有人被用户停掉了，先回来重新安排
+            finally:
+                nudge.cancel()
+                run.waiting -= 1
+            out += [t.result() for t in mine.values() if t.done() and not t.cancelled()] + self.back.pop(sid, [])
+            still = [k for k, t in mine.items() if not t.done()]
+            self.loose |= set(still)
+            said_now, run.inbox = run.inbox, []
+            run.nudge.clear()
+            for t in said_now:
+                self.emit(sid, {"type": "aside", "text": t})
+            if said_now:
+                self.emit_state(sid)
+            return {"results": out, **({"still_working": self.still(sid, still)} if still else {}),
+                    **({"stopped": STOPPED + ("其他人会继续，要接着等就用空的 jobs 再调用一次。" if still else "")} if any(x.get("stopped_by_user") for x in out) else {}),
+                    **({"user_says": "\n".join(said_now), "note": "这是用户刚才插的话，先回答他。没做完的人会继续，不用等：回答完就可以结束，他们做完你会再收到结果；要接着等就用空的 jobs 再调用一次"} if said_now else {})}
 
         async def kit():
             have = await self.build_tools(run, [g for g in groups if (g[4:] if g.startswith("mcp:") else "basic") in open_], m.context)
@@ -669,30 +912,37 @@ class Engine:
         if not said:
             self.emit(sid, {"type": "notice", "text": await self.why_empty(m, size)})
 
-    async def dispatch(self, run, model, people, job) -> dict:
-        """派一件活，等它做完。带 id 的是让同一个人接着改，他记得之前的过程。"""
+    def hire(self, run, model, people, job) -> tuple:
+        """派一件活，返回 (子对话, 任务)；派不了时返回 (None, 原因)。带 id 的是让同一个人接着改，他记得之前的过程。"""
         sid, old = run.session["id"], None
         if job.id:
             old = next(iter(self.store.sessions("WHERE parent=? AND job=?", sid, job.id)), None)
-            if not old or old["id"] in self.runs:
-                return {"to": job.to, "error": "没有这件活，或者还没做完"}
+            if not old or old["id"] in self.runs or old["id"] in self.crew.get(sid, {}):
+                return None, {"to": job.to, "error": "没有这件活，或者还没做完"}
             place_, person = old["assistant"], (p := org.post(old["assistant"])) and p.who
         else:
             name = next((n for n in people if n == job.to.strip() or n.split("/")[-1] == job.to.strip()), None)
             if not name:
-                return {"to": job.to, "error": "没有这个人。可以派给：" + "、".join(people)}
+                return None, {"to": job.to, "error": "没有这个人。可以派给：" + "、".join(people)}
             place_, person = people[name]
         root = run
         while root.session["parent"] and (up := self.runs.get(root.session["parent"])):
             root = up
         if root.sent_out >= MOST:
-            return {"to": job.to, "error": f"这次已经派了 {MOST} 件，不能再派。用现有的结果收尾，没做完的告诉用户"}
+            return None, {"to": job.to, "error": f"这次已经派了 {MOST} 件，不能再派。用现有的结果收尾，没做完的告诉用户"}
         if not person:
-            return {"to": job.to, "error": "这个人已经不在架构里了"}
+            return None, {"to": job.to, "error": "这个人已经不在架构里了"}
         root.sent_out += 1
+        going = self.store.get("going", {})
+        if owed := going.get(sid, {}).get("owed"):           # 这件断掉的活有人接着做了
+            going[sid]["owed"] = [j for j in owed if j["id"] != job.id and (job.id or j["to"] != "/".join(place_.split("/")[1:]))]
+            self.store.put("going", going)
+        text = job.task
+        if old and (x := self.wreck.pop(old["id"], None)):
+            text += f"\n\n（系统消息）程序重启过，你手下断掉的活：{json.dumps(x['cut'], ensure_ascii=False)}\n断掉前已经交回的结果：{json.dumps(x['done'], ensure_ascii=False)}\n用同样的 id 再派一次就能接着做。"
         m = person.model and self.model(person.model) or model
         if person.local and not discover.is_local(m):
-            return {"to": job.to, "error": f"没有开工：这个人只能用本地模型，现在是「{m.name}」。请用户到「设置 → 团队」给他选一个本地模型。不要改派给别人，也不要自己做"}
+            return None, {"to": job.to, "error": f"没有开工：这个人只能用本地模型，现在是「{m.name}」。请用户到「设置 → 团队」给他选一个本地模型。不要改派给别人，也不要自己做"}
         s, title = run.session, "/".join(place_.split("/")[1:])
         kid = old or self.store.new_session(s["workspace"], place_, m.id, title=title, folders=s["folders"], project=s["project"])
         k = kid["id"]
@@ -702,32 +952,56 @@ class Engine:
             self.up.pop(k, None)
         else:
             self.store.q("UPDATE sessions SET model=? WHERE id=?", m.id, k)
-        self.allowed[k] = self.allowed.setdefault(sid, set())      # 用户说过「都不问」的，对手下也算数
+        self.allowed[k] = self.grants(sid)      # 用户说过「都不问」的，对手下也算数
         self.placed[k] = self.placed.setdefault(sid, {})
         self.emit(sid, {"type": "crew", "id": job.id, "sid": k, "who": title, "task": job.task, "model": m.name, "again": bool(old), "at": time.time()})
-        boss, mine, status, answer = bool(org.post(place_).reach()), None, "stopped", ""
+        self.doing.pop(k, None)
+        t = asyncio.create_task(self.dispatch(root, sid, k, m, job, text, title, bool(org.post(place_).reach())))
+        self.crew.setdefault(sid, {})[k] = t
+        t.add_done_callback(lambda t: self.returned(sid, k, t))
+        return k, t
+
+    def returned(self, sid, k, t):
+        self.crew.get(sid, {}).pop(k, None)
+        if k in self.loose:
+            self.loose.discard(k)
+            if not t.cancelled():
+                self.back.setdefault(sid, []).append(t.result())
+        self.after(sid)
+
+    async def dispatch(self, root, sid, k, m, job, text, title, boss) -> dict:
+        mine, status, answer = None, "stopped", ""
         slots = [] if boss else [root.slots] + ([self.local_slots.setdefault(m.id.split("::")[0], asyncio.Semaphore(1))] if discover.is_local(m) else [])      # 组长大多在等人，不占名额
         got = []
         try:
             for x in slots:
                 await x.acquire()
                 got.append(x)
-            run.kids.add(k)
-            self.send(k, job.task)
+            self.send(k, text)
             mine = self.runs[k]
-            await asyncio.wait({mine.task})
-            status, answer = mine.status, mine.answer
+            self.emit(sid, {"type": "crew_on", "id": job.id})       # 排到了，开始干
+            await self.settle(k)                          # 组长回了用户的话但组员还没做完时，也要接着等
+            status, answer = self.last[k].status, self.last[k].answer
         except RuntimeError as e:
             status, answer = "error", str(e)
+        except asyncio.CancelledError:
+            if k not in self.halted:
+                raise
+            asyncio.current_task().uncancel()
         finally:
-            if mine and not mine.task.done():           # 上级被停掉了
-                mine.task.cancel()
-                await asyncio.wait({mine.task})
-            run.kids.discard(k)
+            if mine and (k in self.runs or self.crew.get(k)):           # 上级被停掉了
+                self.stop(k)
+                await self.settle(k)
+            self.last.pop(k, None)
             for x in got:
                 x.release()
-            self.emit(sid, {"type": "crew_done", "id": job.id, "status": status, "answer": tools.clip(answer, 6000), **({"secs": round(time.time() - mine.started), "steps": mine.steps, **mine.used} if mine else {})})
-        return {"to": title, "id": job.id, **({"answer": tools.clip(answer, 12000) or "（没有文字结果）"} if status == "ok" else {"error": "用户停掉了这个人的活" if status == "stopped" else answer or "出错了"})}
+            if by_user := k in self.halted:
+                self.halted.discard(k)
+                status = "stopped"
+                self.ended[self.top(self.store.session(k))["id"], self.store.session(k)["assistant"]] = {"sid": k, "state": "stopped", "at": time.time()}
+            if not self.closing:
+                self.emit(sid, {"type": "crew_done", "id": job.id, "status": status, "answer": tools.clip(answer, 6000), **({"secs": round(time.time() - mine.started), "steps": mine.steps, **mine.used} if mine else {})})
+        return {"to": title, "id": job.id, **({"answer": tools.clip(answer, 12000) or "（没有文字结果）"} if status == "ok" else {"error": "用户手动停掉了这个人的活", "stopped_by_user": True, "got_to": self.doing.get(k, "还没动手")} if by_user else {"error": "停掉了" if status == "stopped" else answer or "出错了"})}
 
     async def why_empty(self, m, size):
         """流式回复里服务突然退出，看起来和「回答为空」一样，要再问一次服务才能分清。"""
@@ -764,9 +1038,9 @@ class Engine:
         self.emit(c["session"], {"type": "reverted", "id": change_id})
 
     async def delete(self, sid):
-        if run := self.runs.get(sid):
-            run.task.cancel()
-            await asyncio.gather(run.task, return_exceptions=True)
+        self.stop(sid)
+        await self.settle(sid)
+        self.last.pop(sid, None)
         for k in self.store.q("SELECT id FROM sessions WHERE parent=?", sid):
             await self.delete(k["id"])
         self.up.pop(sid, None)
@@ -823,7 +1097,7 @@ class Engine:
         model = next((m for m in (s["model"], p and p["model"], a.model) if m and self.cfg.get_model(m)), self.default_model())
         ses = self.store.new_session(p["workspace"] if p else self.cfg.workspace_path(), a.id, model, title=f"{datetime.now():%m-%d %H:%M} {s['name']}", task=s["id"],
                                      folders=p["folders"] if p else (), tools=p["tools"] if p else None, project=p and p["id"])
-        self.allowed[ses["id"]] = set(s["allow"])
+        self.grant(ses["id"], *s["allow"])
         self.store.update("schedules", s["id"], last=time.time(), last_session=ses["id"], error=None)
         try:
             self.send(ses["id"], s["prompt"])
@@ -835,7 +1109,7 @@ class Engine:
 
     def tick(self, now):
         for s in self.store.rows("schedules", "WHERE enabled=1 AND next<=?", now.timestamp()):
-            if s["last_session"] in self.runs:
+            if s["last_session"] and self.state(s["last_session"]) != "idle":
                 continue                                # 上一次还没跑完（或在等确认），不叠加，跑完再补
             nxt = schedule.next_run(s, now)
             self.store.update("schedules", s["id"], next=nxt and nxt.timestamp(), enabled=int(bool(nxt)))
@@ -905,7 +1179,7 @@ class Engine:
             s = self.store.row("schedules", p["config"].get("schedule"))
             if not s:
                 return {**p, "data": {}, "error": "这个定时任务已经删除"}
-            p = {**p, "busy": s["last_session"] in self.runs}
+            p = {**p, "busy": bool(s["last_session"]) and self.state(s["last_session"]) != "idle"}
             for ses in self.store.q("SELECT id, updated FROM sessions WHERE task=? ORDER BY created DESC LIMIT 10", s["id"]):
                 if ses["id"] in self.runs:
                     continue
@@ -928,9 +1202,12 @@ class Engine:
         self.store.q("DELETE FROM projects WHERE id=?", id)
 
     async def close(self):
+        self.closing = True
         for r in list(self.runs.values()):
-            r.task.cancel()
-        await asyncio.gather(*(r.task for r in list(self.runs.values())), return_exceptions=True)
+            r.inbox.clear()
+        for sid in [*self.runs, *self.crew]:
+            self.stop(sid)
+        await asyncio.gather(*(self.settle(sid) for sid in [*self.runs, *self.crew]), return_exceptions=True)
         for _, ts in self.toolsets.values():
             await ts.close()
 

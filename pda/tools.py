@@ -126,7 +126,7 @@ def make_diff(path: str, before: str, after: str) -> str:
         before.splitlines(True), after.splitlines(True), f"a/{path}", f"b/{path}"))
 
 
-DATA = (".json", ".jsonl", ".csv", ".tsv", ".log", ".md", ".html", ".htm", ".css", ".svg", ".xml", ".yaml", ".yml", ".srt", ".vtt")
+RUNS = ("", ".py", ".pyw", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rb", ".pl", ".php", ".lua", ".r", ".applescript", ".scpt", ".swift", ".go", ".txt")      # 其他的都当数据
 
 
 def preview(roots: Roots, tool: str, args: dict) -> dict:
@@ -142,7 +142,7 @@ def preview(roots: Roots, tool: str, args: dict) -> dict:
         for p in sorted(d.rglob("*")) if d.is_dir() else ():
             if not {"node_modules", "site-packages"} & set(p.parts) and p.is_file() and p.name in args["command"] and p.stat().st_size < 200_000:
                 try:
-                    scripts.append({"path": roots.show(p), "content": p.read_text("utf-8"), "data": p.suffix.lower() in DATA})
+                    scripts.append({"path": roots.show(p), "content": p.read_text("utf-8"), "data": p.suffix.lower() not in RUNS})
                 except UnicodeDecodeError:
                     pass
         return {"kind": "command", "command": args["command"], "scripts": sorted(scripts, key=lambda x: x["data"])[:5]}
@@ -372,7 +372,7 @@ async def spawn(roots: Roots, cfg, argv: list[str], command: str, more_env={}) -
     return {"exit_code": proc.returncode, "output": text, **({"note": f"这条命令在用户的文件夹里留下了 {'、'.join(left)}。不是用户要的就移到 {SCRATCH}/ 里"} if left else {})}
 
 
-def shell_tools(roots: Roots, cfg):
+def shell_tools(roots: Roots, cfg, free=False):
     async def run_command(command: str) -> dict:
         """在当前文件夹里执行 shell 命令，返回输出和退出码。不支持需要交互输入的命令。
 
@@ -388,7 +388,7 @@ def shell_tools(roots: Roots, cfg):
             argv = [*(["/usr/bin/sandbox-exec", "-p", sandbox_profile(roots, cfg.network)] if sys.platform == "darwin" else bwrap(roots, cfg.network)), *argv]
         return await spawn(roots, cfg, argv, command)
     if cfg.sandbox and cfg.safe:
-        run_command.__doc__ = run_command.__doc__.replace("不支持需要交互输入的命令。", "不支持需要交互输入的命令。\n\n        只读取、分析，或只写 .tmp/ 的命令不会打扰用户，在断网的安全模式里直接执行。要联网、要在 .tmp/ 以外写文件时，会先问用户；把这类操作单独放一条命令，别和分析混在一起。")
+        run_command.__doc__ = run_command.__doc__.replace("不支持需要交互输入的命令。", "不支持需要交互输入的命令。\n\n        只读取、分析，或只写 .tmp/ 的命令不会打扰用户，在断网的安全模式里直接执行。要联网、要在 .tmp/ 以外写文件时，会先问用户；把这类操作单独放一条命令，别和分析混在一起。" if not free else "不支持需要交互输入的命令。\n\n        用户已经同意：只读写当前文件夹（和他添加的可写文件夹）的命令直接执行，不会打扰他。要联网、装包、写别处或动 .git 时才会问；把这类操作单独放一条命令。")
     return [run_command]
 
 

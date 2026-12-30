@@ -188,12 +188,14 @@
   pop.addEventListener('beforetoggle', e => { if (e.newState === 'open') { drawPop(); const r = $('#addbtn').getBoundingClientRect(); pop.style.left = r.left + 'px'; pop.style.bottom = innerHeight - r.top + 8 + 'px'; } });
   function chips() {
     const { folders, tools } = setup();
-    $('#chips').replaceChildren(...folders.map(f => { const c = el('span', 'chip'), b = el('button', '', base(f.path) + (f.readonly ? $t('（只读）') : '')), x = el('button', '', '✕'); b.title = f.path; b.onclick = () => show('files'); x.setAttribute('aria-label', $t('移除 ') + base(f.path)); x.onclick = guard(() => saveSetup({ folders: setup().folders.filter(y => y.path !== f.path) })); c.append(b, x); return c; }),
+    const OK = { 'cmd:files': $t('改文件都不问'), write: $t('写文件不问'), 'web:public': $t('打开网页不问') }, id = window.pda.current()?.id;
+    const free = window.pda.grants().filter(g => g !== 'write' || !window.pda.grants().includes('cmd:files')).map(g => { const c = el('span', 'chip free'), x = el('button', '', '✕'); x.title = $t('以后重新问我'); x.setAttribute('aria-label', $t('以后重新问我') + $t('：') + OK[g]); x.onclick = guard(async () => { await api('DELETE', `/sessions/${id}/grants/${encodeURIComponent(g)}`); if (g === 'cmd:files') await api('DELETE', `/sessions/${id}/grants/write`); }); c.append(el('span', '', OK[g]), x); return c; });
+    $('#chips').replaceChildren(...free, ...folders.map(f => { const c = el('span', 'chip'), b = el('button', '', base(f.path) + (f.readonly ? $t('（只读）') : '')), x = el('button', '', '✕'); b.title = f.path; b.onclick = () => show('files'); x.setAttribute('aria-label', $t('移除 ') + base(f.path)); x.onclick = guard(() => saveSetup({ folders: setup().folders.filter(y => y.path !== f.path) })); c.append(b, x); return c; }),
       ...(tools ? [(() => { const c = el('span', 'chip'), b = el('button', '', $t`工具已调整（${tools.length} 组）`); b.onclick = () => pop.showPopover(); c.append(b); return c; })()] : []));
   }
 
   window.files = {
-    show, drawTabs, ref, arrive, opened: () => docs.map(d => d.root + '\0' + d.path),
+    show, drawTabs, chips, ref, arrive, opened: () => docs.map(d => d.root + '\0' + d.path),
     setupChanged() { clearPick(); chips(); const ok = new Set(roots().map(r => r.path)); for (let i = docs.length; i--;) if (!ok.has(docs[i].root)) docs.splice(i, 1); if (typeof active !== 'string' && !docs.includes(active)) active = 'files'; if (!panel.hidden) select(active); else drawTabs(); },
     refresh() { window.mention?.stale(); if (panel.hidden) return; if (active === 'files') drawTree(); else if (typeof active !== 'string') drawDoc(active); },
   };

@@ -1,4 +1,4 @@
-import asyncio, datetime, json, os, sys, tempfile
+import asyncio, datetime, json, os, sys, tempfile, time
 from pathlib import Path
 
 os.environ["PDA_HOME"] = tempfile.mkdtemp()
@@ -860,8 +860,15 @@ def test_place_and_wide(tmp_path):
         ap = [x for x in e.store.events(sid) if x["type"] == "approval"][-1]; assert ap["all_label"] == "本对话改文件的命令都不问" and ap["detail"]["scripts"][0]["data"]
         # 选了「都不问」：文件夹里随便改，出了范围照旧问
         ev, asked = await turn(e, sid, cmd("echo 新 > 旧.txt"), cmd("rm 旧.txt && echo ok"), "完", choices=[("all",)]); assert asked == 1 and not (tmp_path / "旧.txt").exists()
-        for c in (f"touch /etc/pda-x", "echo x > .git/hooks/pre-commit", "curl http://127.0.0.1:9", "\"$DATA_PYTHON\" -c 'import socket; socket.create_connection((\"127.0.0.1\", 9))'"):
+        # 出了范围：做不成，把原因交给模型，不打扰用户；明说要联网或加了 ASK=1 的才问
+        for c in ("touch /etc/pda-x", "echo x > .git/hooks/pre-commit", "\"$DATA_PYTHON\" -c 'import socket; socket.create_connection((\"127.0.0.1\", 9))'"):
+            ev, asked = await turn(e, sid, cmd(c), "完"); back = json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False); assert asked == 0 and "ASK=1" in back and not [x for x in ev if x["type"] == "tool_done"][0]["ok"], c
+        for c in ("curl http://127.0.0.1:9", "ASK=1 touch /etc/pda-x"):
             ev, asked = await turn(e, sid, cmd(c), "完", choices=[("deny",)]); assert asked == 1, c
+        ev, asked = await turn(e, sid, call("write_file", path="旧2.txt", content="1"), cmd("python3 -c 'import 没有这个模块'"), "完"); assert asked == 0 and "DATA_PYTHON" in json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False)
+        # 重启后还算数；可以随时收回
+        e.allowed.clear(); assert "cmd:files" in e.grants(sid) and e.status(sid)["grants"] == ["cmd:files"]; ev, asked = await turn(e, sid, cmd("echo 1 > 新3.txt"), "完"); assert asked == 0
+        e.grant(sid, "cmd:files", off=True); e.allowed.clear(); ev, asked = await turn(e, sid, cmd("echo 2 > 新3.txt"), "完", choices=[("deny",)]); assert asked == 1; e.grant(sid, "cmd:files")
         ev, asked = await turn(e, sid, cmd(f"cat .env; echo x > {out}/x; true"), "完"); assert asked == 0 and "TOPSECRET" not in results(ev)[0] and not os.listdir(out) and not os.listdir(tmp_path / ".git/hooks")
         s2 = e.store.new_session(tmp_path, "general", "local")["id"]; ev, asked = await turn(e, s2, cmd("echo x > z.txt"), "完", choices=[("deny",)]); assert asked == 1      # 只对那个对话有效
     safe._state.clear(); run(go, tmp_path, shell={"safe": True}); safe._state.clear()
@@ -990,15 +997,53 @@ def test_org(tmp_path):
         ev = e.store.events(s); assert (tmp_path / "b.txt").read_text() == "更新" and sum(x["type"] == "approval" for x in ev) == 1
         ch = [x for x in ev if x["type"] == "change"]; assert len(ch) == 2; e.revert(ch[1]["id"]); assert (tmp_path / "b.txt").read_text() == "新" and e.store.events(s)[-1]["type"] == "reverted"
         # 停掉总管，手下一起停
-        e.allowed.pop(s); e.allowed.clear(); e.send(s, script(call("assign", jobs=[J("甲", call("write_file", path="c.txt", content="1"), "完")]), "完")); r = e.runs[s]
+        e.grant(s, "write", off=True); e.send(s, script(call("assign", jobs=[J("甲", call("write_file", path="c.txt", content="1"), "完")]), "完")); r = e.runs[s]
         for _ in range(400):
             await asyncio.sleep(.01)
             if e.asking(s): break
-        k = [x for x in e.store.events(s) if x["type"] == "crew"][-1]["sid"]; e.stop(s); await asyncio.wait({r.task}); assert not e.runs and [x for x in e.store.events(s) if x["type"] in ("done", "crew_done")][-2:][0]["status"] == "stopped" and [x["type"] for x in e.store.events(k)][-1] == "done"
+        k = [x for x in e.store.events(s) if x["type"] == "crew"][-1]["sid"]; e.stop(s); await e.settle(s); assert not e.runs and {x["status"] for x in e.store.events(s) if x["type"] in ("done", "crew_done")[:2]} >= {"stopped"} and [x["type"] for x in e.store.events(k)][-1] == "done"
         # 删掉总管的对话，手下的也没了；架构删了是挪走
         n = len(e.store.sessions("WHERE parent=?", s)); assert n >= 5; await e.delete(s); assert not e.store.sessions("WHERE parent IS NOT NULL")
         org.remove("co"); assert not e.who("org:co") and list((config.HOME / "removed-orgs").glob("co-*.yaml"))
     run(go, tmp_path, models=[{"id": "local", "name": "x", "model": "openai/fake", "api_base": URL}, {"id": "cloud", "name": "云", "model": "openai/fake", "api_base": "https://example.com/v1", "key": "k"}])
+
+
+def test_talk_while_working(tmp_path):
+    """手下干活时能跟总管说话：他马上回，手下继续；做完自动叫他接着收尾。普通对话忙时先排队。"""
+    from pda import org
+    (tmp_path / "b.txt").write_text("旧")
+    async def until(f):
+        for _ in range(500):
+            if f(): return
+            await asyncio.sleep(.01)
+        assert f()
+    async def go(e, sid):
+        org.save("co", org.Org.model_validate(ORG)); s = e.store.new_session(tmp_path, "org:co", "local")["id"]
+        J = lambda to, *steps, **k: {"to": to, "task": script(*steps), **k}; ev = lambda *t: [x for x in e.store.events(s) if x["type"] in t]
+        slow = lambda: J("甲", call("write_file", path="b.txt", content="新"), "甲做完了")
+        # 甲卡在等确认；这时插话，总管回话后这次回复结束，甲还在
+        e.send(s, script(call("assign", jobs=[slow()]), "正在做，甲在写 b.txt")); await until(lambda: e.asking(s)); e.say(s, "啥状态？")
+        await until(lambda: s not in e.runs); back = json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False)
+        assert "啥状态" in back and "still_working" in back and "write_file" in back and ev("aside")[0]["text"] == "啥状态？" and ev("done")[-1]["crew"] == 1 and ev("assistant")[-1]["text"].startswith("正在做")
+        lv = {x["who"]: x for x in e.busy_people(s)}; assert e.busy_people("别的对话") == []; assert lv["org:co"]["state"] == "team" and lv["org:co/调研组/甲"]["state"] == "waiting" and "b.txt" in lv["org:co/调研组/甲"]["doing"]
+        st = e.status(s); assert st["free"] and st["crew"] == 1 and e.state(s) == "waiting" and len(e.asking(s)) == 1
+        with pytest.raises(RuntimeError): await e.redo(s, 1, "x")
+        # 他空着，可以直接再聊一轮；同意后甲做完，自动接着收尾，不冒充用户说的话
+        e.say(s, script("在的")); await until(lambda: s not in e.runs)
+        n = len(ev("user")); ap = ev("approval")[-1]; e.decide(ap["sid"], ap["id"], "once"); await until(lambda: ev("back") and not e.runs)
+        last = json.dumps(fake_llm.requests[-1]["messages"], ensure_ascii=False); assert "甲做完了" in last and "系统消息" in last and len(ev("user")) == n and ev("back")[-1]["who"] == "调研组/甲" and e.state(s) == "idle" and ev("done")[-1]["crew"] == 0
+        lv = {x["who"]: x for x in e.busy_people(s)}; assert lv["org:co"]["state"] == lv["org:co/调研组/甲"]["state"] == "ok" and lv["org:co/调研组/甲"]["ago"] < 5 and len(lv) == 2
+        # 回话之后接着等（空的 jobs），在同一次回复里拿到结果
+        (tmp_path / "b.txt").write_text("旧"); k = len(ev("back")); e.grant(s, "write", off=True); e.send(s, script(call("assign", jobs=[slow()]), call("assign", jobs=[]), "都好了")); await until(lambda: e.asking(s)); e.say(s, "快点"); await until(lambda: len(ev("aside")) == 2)
+        ap = ev("approval")[-1]; e.decide(ap["sid"], ap["id"], "once"); await until(lambda: not e.runs); assert ev("assistant")[-1]["text"] == "都好了" and len(ev("back")) == k and "甲做完了" in json.dumps(fake_llm.requests[-1]["messages"][-1], ensure_ascii=False)
+        # 空着时按停止：手下停掉，也不再叫总管
+        (tmp_path / "b.txt").write_text("旧"); e.send(s, script(call("assign", jobs=[slow()]), "好")); await until(lambda: e.asking(s)); e.say(s, "?"); await until(lambda: s not in e.runs); e.stop(s); await e.settle(s); await asyncio.sleep(.05)
+        assert e.state(s) == "idle" and not e.runs and len(ev("back")) == k and ev("crew_done")[-1]["status"] == "stopped"
+        # 普通对话：忙时说的话排队，做完接着做；停掉的话不自动发
+        e.send(sid, script(call("write_file", path="b.txt", content="1"), "好")); await until(lambda: e.asking(sid)); e.say(sid, "还有"); e.say(sid, "这个"); assert e.status(sid)["queue"] == ["还有", "这个"]
+        e.decide(sid, e.asking(sid)[0], "deny"); await until(lambda: not e.runs); assert [x["text"] for x in e.store.events(sid) if x["type"] == "user"][-1] == "还有\n这个"
+        n = len(e.store.events(sid)); e.send(sid, script(call("write_file", path="b.txt", content="1"), "好")); await until(lambda: e.asking(sid)); e.say(sid, "别发"); e.stop(sid); await e.settle(sid); await asyncio.sleep(.05); assert not e.runs and "别发" not in str(e.store.events(sid))
+    run(go, tmp_path)
 
 
 def test_usage(tmp_path):
@@ -1070,3 +1115,56 @@ def test_source_api(monkeypatch):
         assert c.post("/api/models", json={**new, "key": ""}).json()["id"] == "my-api-2" and c.post("/api/models", json={**new, "name": " "}).status_code == 400 and c.post("/api/models", json={**new, "kind": "bash"}).status_code == 400
         assert c.delete("/api/models/my-api-2").status_code == 200 and c.delete(f"/api/models/{id}").status_code == 200 and not keys and config.CONFIG.read_text() == raw and c.delete("/api/models/no").status_code == 404
         assert c.get("/api/info").json()["default_model"] == "local"
+
+
+def test_stop_one_and_resume(tmp_path):
+    """停掉一个人，总管马上知道、其他人继续；程序重启后，总管自动接着安排。"""
+    from pda import org
+    (tmp_path / "b.txt").write_text("旧"); (tmp_path / "a.txt").write_text("甲的")
+    async def until(f):
+        for _ in range(600):
+            if f(): return
+            await asyncio.sleep(.01)
+        assert f()
+    text = lambda x: json.dumps(x, ensure_ascii=False)
+    async def go(e, sid):
+        org.save("co", org.Org.model_validate(ORG)); s = e.store.new_session(tmp_path, "org:co", "local")["id"]
+        J = lambda to, *steps, **k: {"to": to, "task": script(*steps), **k}; ev = lambda *t: [x for x in e.store.events(s) if x["type"] in t]; going = lambda: e.store.get("going", {})
+        ask = lambda to, f: J(to, call("write_file", path=f, content="新"), to + "做完了"); kid = lambda who: [x for x in ev("crew") if x["who"].endswith(who)][-1]
+        # 甲在等确认，乙在排队（本地模型一次一个）；停掉排队的乙，总管马上收到，甲不受影响
+        e.send(s, script(call("assign", jobs=[ask("甲", "b.txt"), J("乙", "乙好了")]), call("assign", jobs=[]), "收尾")); await until(lambda: e.asking(s)); assert e.runs[s].waiting and s in going() and kid("乙")["sid"] not in e.runs
+        n = len(fake_llm.requests); e.halt(kid("乙")["sid"]); await until(lambda: len(fake_llm.requests) > n); back = text(fake_llm.requests[-1]["messages"][-1])
+        assert "用户手动停掉" in back and "still_working" in back and "不要原样再派" in back and e.asking(s) and ev("crew_done")[-1]["status"] == "stopped"
+        ap = ev("approval")[-1]; e.decide(ap["sid"], ap["id"], "once"); await until(lambda: not e.runs); assert ev("assistant")[-1]["text"] == "收尾" and "甲做完了" in text(fake_llm.requests[-1]["messages"][-1]) and s not in going()
+        # 总管已经回过话、空着：停掉唯一在干活的人，自动叫他重新安排
+        (tmp_path / "b.txt").write_text("旧"); e.send(s, script(call("assign", jobs=[ask("甲", "b.txt")]), "好")); await until(lambda: e.asking(s)); e.say(s, "?"); await until(lambda: s not in e.runs)
+        e.halt(kid("甲")["sid"]); await until(lambda: ev("back") and not e.runs); assert ev("back")[-1]["stopped"] == "调研组/甲" and not e.halted and (tmp_path / "b.txt").read_text() == "旧" and s not in going()
+        # 语音里打断：总管在等人时什么都不停；正在说话时只停他自己，手下做完再叫他
+        (tmp_path / "b.txt").write_text("旧"); e.send(s, script(call("assign", jobs=[ask("甲", "b.txt")]), "好")); await until(lambda: e.asking(s)); assert await e.hush(s) and s in e.runs
+        e.say(s, script(call("read_file", path="a.txt"), "x")); await until(lambda: s not in e.runs); e.send(s, script(call("write_file", path="a.txt", content="1"), "x")); await until(lambda: len(e.asking(s)) == 2)
+        assert not await e.hush(s) and s not in e.runs and len(e.asking(s)) == 1 and ev("done")[-1]["crew"] == 1; n = len(ev("back")); ap = [x for x in ev("approval") if x.get("sid")][-1]; e.decide(ap["sid"], ap["id"], "once"); await until(lambda: len(ev("back")) == n + 1 and not e.runs)
+        assert (tmp_path / "b.txt").read_text() == "新" and (tmp_path / "a.txt").read_text() == "甲的"; (tmp_path / "b.txt").write_text("旧")
+        # 停总管就是真的停，重启后不会再做
+        e.send(s, script(call("assign", jobs=[ask("甲", "b.txt")]), "好")); await until(lambda: e.asking(s)); e.halt(s); await e.settle(s); assert s not in going()
+        # 做到一半退出：甲卡在确认，丙在组长那里卡住，用户还排着一句话
+        e.send(s, script(call("assign", jobs=[ask("甲", "b.txt"), J("分析组", call("assign", jobs=[J("丙", "丙好了")]), "组长好了")]), "好")); await until(lambda: e.asking(s)); await until(lambda: any(x["who"] == "分析组/丙" for x in ev("crew")[-2:])); lead = kid("分析组")
+        e.runs[s].inbox.append("记得写测试"); e.keep(s, e.store.session(s)); old = len(ev("crew_done")); await e.close(); assert s in going() and len(ev("crew_done")) == old and ev("done")[-1]["status"] == "stopped"
+        e2 = Engine(); n = len(fake_llm.requests)
+        try:
+            e2.resume(); assert going()[s]["tries"] == 1; await until(lambda: not e2.runs)
+            r = fake_llm.requests[n]["messages"]; last = text(r[-1]); assert "程序刚才重启" in last and "调研组/甲" in last and "write_file b.txt" in last and "分析组/丙" in last and "记得写测试" in last and kid("甲")["id"] in last
+            ids = {c["id"] for m in r for c in m.get("tool_calls") or []}; assert ids == {m["tool_call_id"] for m in r if m["role"] == "tool"}      # 断掉的调用不能留半截，否则模型服务会拒绝
+            assert ev("resume")[0]["n"] == 2 and ev("aside")[-1]["text"] == "记得写测试" and {x["id"] for x in ev("crew")} == {x["id"] for x in ev("crew_done")} and {x["id"] for x in ev("approval")} == {x["id"] for x in ev("approval_done")} and s not in going() and e2.state(s) == "idle"
+            # 总管只说「好的」、一件都没派：再提醒他一次，只提醒一次
+            assert len(ev("resume")) == 2 and ev("resume")[-1]["n"] == 2 and "你没有安排" in text(fake_llm.requests[-1]["messages"][-1])
+            # 上次重启后还没派完又断了：清单还在；派过的就划掉
+            owed = [{"to": "调研组/甲", "id": kid("甲")["id"], "task": "x", "got_to": ""}, {"to": "分析组", "id": lead["id"], "task": "y", "got_to": "", "team": [{"to": "分析组/丙", "id": "zz"}], "team_done": []}]
+            e2.store.put("going", {s: {"tries": 0, "at": time.time(), "inbox": [], "owed": owed, "told": True}}); m = len(fake_llm.requests); e2.resume(); assert e2.wreck[lead["sid"]]["cut"][0]["id"] == "zz" and len(going()[s]["owed"]) == 2; await until(lambda: not e2.runs); assert kid("甲")["id"] in text(fake_llm.requests[m]["messages"][-1])
+            e2.store.put("going", {s: {"tries": 0, "at": time.time(), "inbox": [], "owed": owed}}); k = len(ev("resume")); e2.send(s, script(call("assign", jobs=[J("甲", "好了", id=kid("甲")["id"]), J("分析组", "好了")]), "都好了")); await until(lambda: not e2.runs); assert len(ev("resume")) == k and not going()
+            # 用同样的 id 叫组长接着做，他会知道手下断在哪
+            e2.send(s, script(call("assign", jobs=[J("分析组", "知道了", id=lead["id"])]), "好")); await until(lambda: not e2.runs); assert any("你手下断掉的活" in text(q) and "分析组/丙" in text(q) for q in fake_llm.requests[n + 1:]) and not e2.wreck.get(lead["sid"])
+            # 连着两次一启动就断的、放了一天以上的，不再自动做
+            for was in ({"tries": 2, "at": time.time(), "inbox": []}, {"tries": 0, "at": time.time() - 90000, "inbox": []}):
+                e2.store.put("going", {s: was}); e2.resume(); assert not e2.runs and "没有自动接着做" in ev("notice")[-1]["text"] and not going()
+        finally: await e2.close()
+    run(go, tmp_path)

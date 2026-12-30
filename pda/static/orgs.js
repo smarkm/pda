@@ -20,15 +20,38 @@
     for (const t of data.templates) { const b = el('button', 'orgt'), x = local(t); b.append(el('b', '', x.name), el('span', 'note', x.about), el('span', 'who', x.teams.map(t => t.name + ' ' + t.members.length).join('　'))); b.onclick = () => create(t); w.append(b); }
     const b = el('button', 'orgt'); b.append(el('b', '', $t('从头搭')), el('span', 'note', $t('一个总管，一个组，一个人'))); b.onclick = () => create(null); w.append(b); return w;
   }
-  function card(kind, name, p, o, click) {
+  function card(kind, name, p, o, click, at = '') {
     const b = el('button', 'node ' + kind), tags = el('span', 'ntags'), bad = p.local && !isLocal(p.model || o.chief.model || info().default_model); b.type = 'button';
     tags.append(el('span', 'tag', kind === 'boss' && !p.model ? $t('用输入框旁选的模型') : model(p.model))); if (p.local) tags.append(el('span', 'tag' + (bad ? ' m-ask' : ' m-auto'), bad ? $t('要选一个本地模型') : $t('只用本地')));
-    b.append(el('b', '', name), el('span', 'nduty', p.duty || $t('还没写职责')), tags); b.onclick = click; return b;
+    const top = el('span', 'ntop'); top.append(el('b', '', name), el('span', 'nst'), window.pda.stateIcon('idle')); b.append(top, el('span', 'nduty', p.duty || $t('还没写职责')), tags); b.onclick = click; b.dataset.who = 'org:' + o.id + at; return b;
   }
-  function paint() {
+  // 谁在忙：设置页开着时每两秒看一次，只改标记，不重画整张图
+  let timer, who = {};
+  const SAY = { waiting: $t('等你确认'), running: $t('干活中'), queued: $t('排队中'), team: $t('等手下'), ok: $t('做完了'), stopped: $t('已停止'), error: $t('没做成'), idle: $t('空闲') }, ORDER = ['waiting', 'running', 'team', 'queued'];
+  const isBusy = x => ORDER.includes(x?.state), rank = x => isBusy(x) ? ORDER.indexOf(x.state) : 9 + x.ago, ago = s => s < 60 ? $t('刚刚') : s < 3600 ? $t`${Math.floor(s / 60)} 分钟前` : $t`${Math.floor(s / 3600)} 小时前`;
+  const group = xs => { const g = {}; for (const x of xs) (g[x.who] ||= []).push(x); for (const k in g) g[k].sort((a, b) => rank(a) - rank(b)); return g; };
+  const peek = x => guard(async () => { const s = await api('GET', '/sessions/' + x.sid); $('#dlg').close(); $('#teampop').hidePopover(); window.pda.open(s); });
+  const span = s => s < 60 ? $t`${s} 秒` : s < 3600 ? $t`${Math.floor(s / 60)} 分 ${s % 60} 秒` : $t`${Math.floor(s / 3600)} 小时 ${Math.floor(s % 3600 / 60)} 分`;
+  async function live() {
+    clearTimeout(timer); if (!$('#dlg').open || $('#orgmap').offsetParent === null) return;
+    const xs = await api('GET', '/orgs/live').catch(() => null); if (xs) { who = group(xs.filter(x => isBusy(x) || x.ago < 1800)); mark(); }      // 做完半小时后算空闲
+    timer = setTimeout(live, 2000);
+  }
+  function mark() {
+    for (const b of $('#orgtop').querySelectorAll('[data-org]')) b.classList.toggle('busy', Object.keys(who).some(k => k.split('/')[0] === 'org:' + b.dataset.org && isBusy(who[k][0])));
+    for (const c of $('#orgmap').querySelectorAll('[data-who]')) {
+      const all = who[c.dataset.who] || [], xs = all.filter(isBusy), x = xs[0], end = x ? null : all[0], st = (x || end)?.state || 'idle'; window.pda.stateIcon(st, c.querySelector('.si')).hidden = !!x; c.querySelector('.nst').textContent = x ? '' : SAY[st] + (end ? ' ' + ago(end.ago) : ''); c.classList.toggle('busy', !!x); c.classList.toggle('waits', x?.state === 'waiting');
+      let l = c.nextElementSibling?.classList.contains('nlive') ? c.nextElementSibling : null; if (!x) { l?.remove(); continue; }
+      if (!l) { l = el('button', 'nlive'); l.type = 'button'; l.append(window.pda.stateIcon(x.state), el('span', 'nsay'), el('span', 'ndo')); c.after(l); }
+      window.pda.stateIcon(x.state, l.querySelector('.si')); l.className = 'nlive s-' + x.state; l.querySelector('.nsay').textContent = SAY[x.state] + (x.secs == null ? '' : ' ' + span(x.secs)) + (xs.length > 1 ? $t` · 共 ${xs.length} 件` : '');
+      l.querySelector('.ndo').textContent = x.doing ? window.pda.doing(x.doing) : ''; l.title = $t`在「${window.pda.titled(x.chat)}」里，点开看过程`; l.onclick = peek(x);
+    }
+  }
+  function paint() { paintMap(); mark(); live(); }
+  function paintMap() {
     const o = org(), top = $('#orgtop'), map = $('#orgmap'); $('#orgmsg').textContent = data.bad.map(x => $tr(x)).join('\n');
     if (!data.orgs.length) { top.replaceChildren(); map.replaceChildren(picker(true)); return; }
-    const tabs = el('div', 'chips'); for (const x of data.orgs) { const b = el('button', '', x.name); b.setAttribute('aria-pressed', String(x.id === cur)); b.onclick = () => { cur = x.id; paint(); }; tabs.append(b); }
+    const tabs = el('div', 'chips'); for (const x of data.orgs) { const b = el('button', '', x.name); b.dataset.org = x.id; b.setAttribute('aria-pressed', String(x.id === cur)); b.onclick = () => { cur = x.id; paint(); }; tabs.append(b); }
     const add = el('button', '', $t('＋ 新架构')); add.setAttribute('aria-pressed', String(!o)); add.onclick = () => { cur = ''; paint(); }; tabs.append(add); top.replaceChildren(tabs);
     if (!o) { map.replaceChildren(picker(false)); return; }
     const bar = el('div', 'row orgbar'), use = el('button', 'pri', $t('用它开始对话')), more = el('button', 'ghost', '⋯'); more.setAttribute('aria-label', $t('更多'));
@@ -40,8 +63,8 @@
     chief.append(card('boss', $t('总管'), o.chief, o, () => edit(o, 'chief', o.chief)));
     o.teams.forEach((t, i) => {
       const c = el('div', 'team'), h = el('button', 'thead'); h.type = 'button'; h.append(el('b', '', t.name), el('span', 'nduty', t.duty || $t('还没写职责'))); h.title = $t('改这个团队'); h.onclick = () => edit(o, 'team', t, i); c.append(h);
-      if (t.lead) c.append(card('lead', $t('组长'), t.lead, o, () => edit(o, 'team', t, i)));
-      t.members.forEach((m, k) => c.append(card('', m.name, m, o, () => edit(o, 'member', m, i, k))));
+      if (t.lead) c.append(card('lead', $t('组长'), t.lead, o, () => edit(o, 'team', t, i), '/' + t.name));
+      t.members.forEach((m, k) => c.append(card('', m.name, m, o, () => edit(o, 'member', m, i, k), '/' + t.name + '/' + m.name)));
       const b = el('button', 'ghost addn', $t('＋ 成员')); b.disabled = t.members.length >= 12; b.onclick = () => edit(o, 'member', null, i); c.append(b); cols.append(c);
     });
     if (o.teams.length < 12) { const b = el('button', 'ghost team addt', $t('＋ 团队')); b.onclick = () => edit(o, 'team', null); cols.append(b); }
@@ -76,5 +99,32 @@
     await put(x => { kind === 'team' ? x.teams.splice(i, 1) : x.teams[i].members.splice(k, 1); });
   });
   $('#ndno').onclick = () => dlg.close();
-  window.orgs = { draw };
+
+  // ---- 对话里一键看团队：谁在忙、谁做完了、谁闲着，点一下看他的过程 ----
+  const pop = $('#teampop'); let popTimer, rows = {}, popOrg;
+  async function popLive() {
+    clearTimeout(popTimer); if (!pop.matches(':popover-open')) return;
+    const id = window.pda.current()?.id, xs = id ? await api('GET', '/orgs/live?chat=' + encodeURIComponent(id)).catch(() => null) : []; if (!pop.matches(':popover-open')) return;
+    if (xs) {
+      const g = group(xs), n = {};
+      for (const [k, r] of Object.entries(rows)) {
+        const x = g[k]?.[0], st = x?.state || 'idle', on = isBusy(x); n[on && st !== 'team' ? 'busy' : st] = (n[on && st !== 'team' ? 'busy' : st] || 0) + 1; window.pda.stateIcon(st, r.icon); r.b.className = 'trow s-' + st; r.b.disabled = !x || x.sid === id;
+        r.say.textContent = SAY[st] + (x?.secs != null ? ' ' + span(x.secs) : x?.ago != null ? ' ' + ago(x.ago) : ''); r.doing.textContent = x?.doing ? window.pda.doing(x.doing) : ''; r.b.title = x && x.sid !== id ? $t('点开看过程') : ''; r.b.onclick = x ? peek(x) : null;
+        r.halt.hidden = !on || k.split('/').length < 2; r.halt.onclick = guard(async () => { r.halt.disabled = true; try { await api('POST', `/sessions/${x.sid}/stop`); } finally { r.halt.disabled = false; } await popLive(); });
+      }
+      pop.querySelector('.tsum').textContent = [n.busy && $t`${n.busy} 个在忙`, n.ok && $t`${n.ok} 个做完`, n.error && $t`${n.error} 个没做成`].filter(Boolean).join($t('，')) || $t('都闲着');
+    }
+    popTimer = setTimeout(popLive, 1500);
+  }
+  async function openPop(at) {
+    data = await api('GET', '/orgs'); popOrg = window.pda.teamId(); const o = data.orgs.find(x => x.id === popOrg); if (!o) { toast($t('这套架构已经删掉了')); return; }
+    rows = {}; const head = el('div', 'thd'), list = el('div', 'tlist'), all = el('button', 'ghost', $t('打开架构图'));
+    const row = (name, at) => { const b = el('button', 'trow'), r = rows['org:' + o.id + at] = { b, icon: window.pda.stateIcon('idle'), say: el('span', 'tsay', $t('空闲')), doing: el('span', 'tdo') }; b.type = 'button'; b.append(r.icon, el('b', '', name), r.say, r.doing); r.halt = el('button', 'ghost thalt', $t('停掉他')); r.halt.type = 'button'; r.halt.hidden = true; r.halt.title = $t('只停这一个人，总管会知道'); const line = el('div', 'tline'); line.append(b, r.halt); list.append(line); };
+    row($t('总管'), ''); for (const t of o.teams) { list.append(el('div', 'tname', t.name)); if (t.lead) row($t('组长'), '/' + t.name); for (const m of t.members) row(m.name, '/' + t.name + '/' + m.name); }
+    all.type = 'button'; all.onclick = () => { pop.hidePopover(); cur = o.id; window.settings.open('team'); }; head.append(el('b', '', o.name), el('span', 'tsum note'), el('span', 'sp'), all); pop.replaceChildren(head, list);
+    const r = at.getBoundingClientRect(), w = Math.min(400, innerWidth - 24); pop.style.width = w + 'px'; pop.style.left = Math.max(12, Math.min(r.left, innerWidth - w - 12)) + 'px'; pop.style.bottom = innerHeight - r.top + 8 + 'px'; pop.style.maxHeight = r.top - 20 + 'px'; pop.showPopover(); await popLive();
+  }
+  function opener(b) { let was = false; b.addEventListener('pointerdown', () => { was = pop.matches(':popover-open'); }); b.addEventListener('click', guard(async () => { if (was || pop.matches(':popover-open')) { was = false; pop.hidePopover(); return; } await openPop(b); })); }
+  opener($('#teambtn'));
+  window.orgs = { draw, opener };
 })();

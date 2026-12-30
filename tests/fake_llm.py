@@ -33,7 +33,7 @@ class H(BaseHTTPRequestHandler):
         msgs = body["messages"]
         text = lambda m: m["content"] if isinstance(m["content"], str) else "".join(p.get("text", "") for p in m["content"] or [])
         i = max(i for i, m in enumerate(msgs) if m["role"] == "user")
-        found = re.search(r"\[\[(.*)\]\]", text(msgs[i]), re.S)
+        found = None if re.search("程序刚才重启|你没有安排", text(msgs[i])) else re.search(r"\[\[(.*)\]\]", text(msgs[i]), re.S)      # 重启后的说明里引用了旧任务，不当成剧本
         steps = json.loads("[" + found[1] + "]") if found else DEFAULT
         n = sum(m["role"] == "assistant" for m in msgs[i + 1:])
         if found and "__die__" in steps:             # 像 mlx-lm 内存不够时那样：先回 200，处理到一半整个退出

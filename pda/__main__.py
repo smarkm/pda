@@ -33,7 +33,7 @@ def main():
 
         def restart_when_idle():
             restart.wait()
-            while app.state.e.runs or app.state.e.redoing:
+            while app.state.e.runs or app.state.e.redoing or any(app.state.e.crew.values()):
                 time.sleep(.3)
             server.should_exit = True
         threading.Thread(target=watch, daemon=True).start()

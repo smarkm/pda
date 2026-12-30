@@ -79,16 +79,24 @@ function look(x, y) {
 }
 document.addEventListener('pointermove', e => look(e.clientX, e.clientY), { passive: true });
 document.addEventListener('input', e => { if (e.target.id === 'input') { const r = e.target.getBoundingClientRect(); look(r.left + Math.min(r.width, 20 + e.target.value.length * 9), r.top + r.height / 2); } });
+// 状态图标，到处都用这一套；旁边总有文字，所以读屏跳过
+const STATES = {
+  running: '<circle cx="8" cy="8" r="6" opacity=".25"/><path d="M8 2a6 6 0 0 1 6 6"/>', waiting: '<circle cx="8" cy="8" r="7" class="f"/><path d="M8 4.5v4M8 11.2v.1"/>',
+  team: '<path d="M4 2.5h8M4 13.5h8M5 2.5c0 3 6 4 6 5.5s-6 2.5-6 5.500M11 2.500c0 3-6 4-6 5.500s6 2.5 6 5.5"/>', queued: '<circle cx="8" cy="8" r="6"/><path d="M8 4.700V8l2.3 1.5"/>',
+  ok: '<circle cx="8" cy="8" r="7" class="f"/><path d="M4.9 8.300l2.1 2.1 4-4.5"/>', stopped: '<circle cx="8" cy="8" r="6"/><path d="M6.2 6.200h3.600v3.600H6.200z"/>',
+  error: '<circle cx="8" cy="8" r="7" class="f"/><path d="M5.7 5.700l4.6 4.600M10.3 5.700l-4.6 4.6"/>', idle: '<circle cx="8" cy="8" r="6" stroke-dasharray="1.5 2.270"/>',
+};
+function stateIcon(st, n = el('span')) { if (n.dataset.st !== st) { n.dataset.st = st; n.className = 'si i-' + st; n.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${STATES[st]}</svg>`; } return n; }
 function busy(label, wait) {
   if (!run) {
-    const n = el('div', 'run'), text = el('span'), time = el('span', 'time'); text.setAttribute('role', 'status'); time.setAttribute('aria-live', 'off'); const face = pface(); n.append(face, text, time);
-    run = { node: n, face, text, time, started: Date.now() / 1000, steps: 0 }; run.timer = setInterval(tick, 1000);
+    const n = el('div', 'run'), text = el('span'), time = el('span', 'time'); text.setAttribute('role', 'status'); time.setAttribute('aria-live', 'off'); const face = pface(), team = el('button', 'ghost tsee', $t('看团队')); team.type = 'button'; team.hidden = true; n.append(face, text, time, team); window.orgs.opener(team);
+    run = { node: n, face, text, time, team, started: Date.now() / 1000, steps: 0 }; run.timer = setInterval(tick, 1000);
   }
   if (label && run.text.textContent !== label) run.text.textContent = label;
   const mood = wait ? 'ask' : live ? 'talk' : 'think'; if (run.face.dataset.mood !== mood) run.face.dataset.mood = mood;      // 不重复设，免得动画从头来
   run.node.classList.toggle('wait', !!wait); tick(); add(run.node);
 }
-function tick() { if (run) run.time.textContent = facts(Date.now() / 1000 - run.started, run.steps); crewTick(); }
+function tick() { if (run) run.team.hidden = !goingCrew().length; if (run) run.time.textContent = facts(Date.now() / 1000 - run.started, run.steps); crewTick(); }
 function idle() { if (!run) return; clearInterval(run.timer); run.node.remove(); run = null; }
 
 // 连续的步骤合成一行，默认收起；只有一步时直接显示那一步
@@ -155,18 +163,30 @@ const goingCrew = () => Object.values(crewEls).filter(r => r.status === 'going')
 const openKid = guard(async sid => openSession(await api('GET', '/sessions/' + sid)));
 function crewRow(e) {
   const d = el('details', 'mate'), s = el('summary'), body = el('div', 'mbody'), acts = el('div', 'row'), see = el('button', '', $t('看过程')), halt = el('button', '', $t('停掉他'));
-  d.dot = el('i', 'dot'); d.now = el('span', 'now'); d.facts = el('span', 'time'); d.job = el('div', 'mjob'); d.out = el('div', 'ai');
+  d.dot = stateIcon('running'); d.now = el('span', 'now'); d.facts = el('span', 'time'); d.job = el('div', 'mjob'); d.out = el('div', 'ai');
   const model = el('span', 'tag', ''); d.model = model; s.append(d.dot, el('b', '', e.who.split('/').pop()), model, d.now, d.facts); s.title = e.who;
   see.onclick = () => openKid(d.sid); halt.onclick = guard(() => api('POST', `/sessions/${d.sid}/stop`)); d.halt = halt; acts.append(see, halt); body.append(d.job, d.out, acts); d.append(s, body); return d;
 }
-function crewTick() { for (const r of goingCrew()) r.facts.textContent = took(Math.max(0, Math.round(Date.now() / 1000 - r.at))); }
+function paintTeam() {      // 输入框旁的团队按钮：用团队时才有，数字是在忙的人数
+  const id = cur ? cur.assistant : $('#assistant').value, b = $('#teambtn'), n = goingCrew().length; b.hidden = !id?.startsWith('org:'); b.querySelector('i').textContent = n || ''; const t = n ? $t`团队状态：${n} 个人在忙` : $t('团队状态'); b.title = t; b.setAttribute('aria-label', t);
+}
+function crewTick() { paintTeam(); for (const r of goingCrew()) r.facts.textContent = took(Math.max(0, Math.round(Date.now() / 1000 - r.at))); }
 function crewEnd(r, status, e = {}) {
-  r.status = status; r.className = 'mate ' + status + (r.deep ? ' deep' : ''); r.halt.hidden = true;
-  r.now.textContent = status === 'ok' ? (e.answer || '').replace(/[#*`>|]/g, '').split('\n').find(x => x.trim())?.trim().slice(0, 120) || $t('做完了') : status === 'stopped' ? $t('已停止') : $t('没做成：') + $tr(e.answer || '');
+  stateIcon(status, r.dot); r.status = status; r.className = 'mate ' + status + (r.deep ? ' deep' : ''); r.halt.hidden = true;
+  r.now.textContent = status === 'ok' ? (e.answer || '').replace(/[#*`>|]/g, '').split('\n').find(x => x.trim())?.trim().slice(0, 120) || $t('做完了') : status === 'stopped' ? $tr(e.why || '') || $t('已停止') : $t('没做成：') + $tr(e.answer || '');
   r.facts.textContent = e.secs == null ? '' : facts(e.secs, e.steps) + (e.sent ? ` · ↑ ${short(e.sent)} ↓ ${short(e.got)}` : ''); r.out.innerHTML = status === 'ok' ? md(e.answer || '') : '';
 }
 
+// 忙的时候说的话：排队的先显示在最后
+let queue = [], free = true, grants = []; const qbox = el('div', 'queue');
+function paintQueue() { qbox.replaceChildren(...queue.map(t => el('div', 'user', t)), el('div', 'note', $t('做完这一条就接着做'))); if (queue.length) { const end = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80; logEl.append(qbox); if (end) chat.scrollTop = chat.scrollHeight; } else qbox.remove(); }
+function paintSend() { const on = state !== 'idle'; $('#stop').hidden = !on; $('#send').hidden = on && !free && !$('#input').value.trim(); $('#stop').title = on && goingCrew().length ? $t('停掉总管和所有在干活的人') : ''; }
+const crewText = () => $t`${goingCrew().length} 个人在干活，你可以接着说话`;
+
 const handlers = {
+  aside(e) { clearLive(); group = null; const w = el('div', 'uwrap2'); w.append(el('div', 'user', e.text)); add(w); chat.scrollTop = chat.scrollHeight; },
+  back(e) { unfinished = true; group = null; add(el('div', 'note back', e.stopped ? $t`你停掉了 ${e.stopped}，总管在重新安排` : $t`${e.who} 交回了结果`)); },
+  resume(e) { unfinished = true; group = null; add(el('div', 'note back', e.more ? $t`还有 ${e.n} 件断掉的活没安排，已经提醒总管` : e.n ? $t`程序重启过，总管接着安排没做完的 ${e.n} 件活` : $t('程序重启过，总管接着做没做完的'))); },
   crew(e) {
     clearLive(); let r = crewEls[e.id];
     if (!r) {
@@ -174,11 +194,12 @@ const handlers = {
       if (boss) { r.deep = true; let at = boss; while (at.nextElementSibling?.deep) at = at.nextElementSibling; at.after(r); }
       else { if (!crewBox?.isConnected || crewBox !== [...logEl.children].filter(x => x !== run?.node).pop()) { crewBox = el('div', 'crew'); group = null; add(crewBox); } crewBox.append(r); }
     }
-    r.sid = e.sid; r.at = e.at || Date.now() / 1000; r.status = 'going'; r.className = 'mate going' + (r.deep ? ' deep' : ''); r.model.textContent = e.model; r.job.textContent = e.task; r.now.textContent = (e.again ? $t('接着改：') : '') + e.task.replace(/\s+/g, ' ').slice(0, 120); r.out.textContent = ''; r.halt.hidden = false;
-    crewTick(); add(); if (run) busy($t`${goingCrew().length} 个人在干活…`);
+    r.sid = e.sid; r.at = e.at || Date.now() / 1000; r.status = 'going'; stateIcon('queued', r.dot); r.className = 'mate going' + (r.deep ? ' deep' : ''); r.model.textContent = e.model; r.job.textContent = e.task; r.now.textContent = (e.again ? $t('接着改：') : '') + e.task.replace(/\s+/g, ' ').slice(0, 120); r.out.textContent = ''; r.halt.hidden = false;
+    crewTick(); add(); if (run) busy(crewText());
   },
-  crew_now(e) { const r = crewEls[e.id]; if (r?.status === 'going') { const [name, what] = brief(e.name, e.args); r.now.textContent = name + ' ' + what.slice(0, 100); } },
-  crew_done(e) { const r = crewEls[e.id]; if (!r) return; crewEnd(r, e.status, e); if (run) { const n = goingCrew().length; busy(n ? $t`${n} 个人在干活…` : $t('正在看结果…')); } },
+  crew_on(e) { const r = crewEls[e.id]; if (r?.status === 'going') stateIcon('running', r.dot); },
+  crew_now(e) { const r = crewEls[e.id]; if (r?.status === 'going') { if (r.dot.dataset.st === 'queued') stateIcon('running', r.dot); const [name, what] = brief(e.name, e.args); r.now.textContent = name + ' ' + what.slice(0, 100); } },
+  crew_done(e) { const r = crewEls[e.id]; if (!r) return; crewEnd(r, e.status, e); if (run) { const n = goingCrew().length; busy(n ? crewText() : $t('正在看结果…')); } },
   user(e) { unfinished = true; group = null; logEl.querySelector('.empty')?.remove(); addUser(e); chat.scrollTop = chat.scrollHeight; },
   thinking() { if (run && !live) busy($t('正在想…')); },
   delta(e) {
@@ -202,6 +223,7 @@ const handlers = {
   approval(e) { if (document.querySelector('#term.max:not([hidden])')) toast($t('助手在等你确认，还原终端就能看到'));
     clearLive();
     const c = el('div', 'ask'), sid = e.sid || cur.id, k = e.detail.kind;
+    for (const r of goingCrew()) if (r.sid === e.sid) { r.ask = e.id; stateIcon('waiting', r.dot); }
     if (e.who) c.append(el('div', 'note', $t`${e.who} 想做这一步`));
     c.append(el('b', '', k === 'command' ? $t('要执行这条命令吗？') : k === 'diff' ? $t`要改 ${e.detail.path} 吗？` : e.tool === 'fetch_url' ? $t('要打开这个网页吗？') : e.tool === 'read_file' ? $t('这个文件可能有密钥，要读取吗？') : $t`要使用 ${e.tool} 吗？`));
     c.append(k === 'diff' ? diffView(e.detail.diff) : el('pre', 'out', k === 'command' ? e.detail.command : e.detail.args.url || e.detail.args.path || JSON.stringify(e.detail.args, null, 2)));
@@ -211,12 +233,12 @@ const handlers = {
     for (const x of files) { const d = el('details', 'script'); d.open = !x.data && code.length === 1; d.append(el('summary', '', (x.data ? $t('用到的临时数据 ') : $t('会运行的临时脚本 ')) + x.path), el('pre', 'out', x.content)); c.append(d); }
     const row = el('div', 'row'), why = el('input'); why.placeholder = $t('拒绝的话，可以写原因'); why.setAttribute('aria-label', $t('拒绝原因'));
     const btn = (t, choice, cls) => { const b = el('button', cls, t); b.onclick = guard(() => api('POST', `/sessions/${sid}/approvals/${e.id}`, { choice, reason: why.value })); return b; };
-    row.append(btn($t('允许'), 'once', 'pri')); if (e.session_label) row.append(btn($tr(e.session_label), 'session'));
+    row.append(btn($t('允许'), 'once', 'pri')); if (e.session_label) { const b = btn($tr(e.session_label), 'session'); if (e.tool === 'run_command') b.title = $t('只对一字不差的这条命令有效'); row.append(b); }
     if (e.all_label) { const b = btn($tr(e.all_label), 'all'); b.title = e.tool === 'run_command' ? $t('只限这个对话的文件夹，包括改和删；要联网、动别处或动 .git 的仍会问你') : $t('外面的网站都直接打开；本机和局域网地址仍会问你。只对这个对话有效'); row.append(b); }
     if (e.tool === 'write_file' && e.detail.new) { const t = btn($t('放到 .tmp'), 'scratch'); t.title = $t('只是临时用的文件，别放进我的文件夹'); row.append(t); }
     row.append(why, btn($t('拒绝'), 'deny')); c.append(row); askEls[e.id] = c; add(c); chat.scrollTop = chat.scrollHeight;
   },
-  approval_done(e) { askEls[e.id]?.remove(); delete askEls[e.id]; },
+  approval_done(e) { askEls[e.id]?.remove(); delete askEls[e.id]; for (const r of goingCrew()) if (r.ask === e.id) { r.ask = null; stateIcon('running', r.dot); } },
   change(e) {
     const c = el('div', 'chg'), r = el('div', 'row'), b = el('button', '', $t('撤销'));
     r.append(el('code', '', (e.new ? $t('新增 ') : '') + e.path), b); c.append(r, diffView(e.diff));
@@ -227,9 +249,10 @@ const handlers = {
   notice(e) { clearLive(); group = null; add(el('div', 'notice', $tr(e.text))); },
   error(e) { clearLive(); add(el('div', 'error', $t('出错了：') + $tr(e.text))); },
   done(e) {
-    clearLive(); idle(); unfinished = false; window.files?.refresh(); for (const r of goingCrew()) crewEnd(r, 'stopped');
+    clearLive(); idle(); unfinished = false; window.files?.refresh(); if (!e.crew) for (const r of goingCrew()) crewEnd(r, 'stopped');
+    if (e.status === 'stopped' && queue.length) { const i = $('#input'); if (!i.value.trim()) { i.value = queue.join('\n'); i.oninput(); } queue = []; paintQueue(); }      // 没发出去的放回输入框
     for (const d of logEl.querySelectorAll('.tool.going')) d.classList.remove('going');
-    if (e.status) addEnd(e.status, { ok: $t('已结束'), stopped: $t('已停止'), error: $t('出错了，没做完') }[e.status] + ' · ' + facts(e.secs, e.steps) + (e.sent ? ` · ↑ ${short(e.sent)} ↓ ${short(e.got)}` : ''));
+    if (e.status) addEnd(e.status, { ok: e.crew ? $t('已回复') : $t('已结束'), stopped: $t('已停止'), error: $t('出错了，没做完') }[e.status] + ' · ' + facts(e.secs, e.steps) + (e.sent ? ` · ↑ ${short(e.sent)} ↓ ${short(e.got)}` : ''));
     const x = logEl.lastElementChild?.firstChild; if (e.status && e.sent && x) x.title = $t`这次回复用的 token：输入 ${e.sent.toLocaleString('en-US')}，输出 ${e.got.toLocaleString('en-US')}。每一步都要把前面的内容重新发一遍，所以步数越多越大`;
   },
   usage(e) { showUsage(e); },
@@ -238,9 +261,11 @@ const handlers = {
     showUsage(e.usage);
     state = e.state; const on = state !== 'idle'; document.body.classList.toggle('working', on);
     if (e.pending) for (const id in askEls) if (!e.pending.includes(id)) handlers.approval_done({ id });   // 上次退出时没处理的确认
-    $('#send').hidden = on; $('#stop').hidden = !on;
+    if (JSON.stringify(grants) !== JSON.stringify(e.grants || [])) { grants = e.grants || []; window.files?.chips(); }
+    free = e.free !== false; queue = e.queue || []; paintQueue(); paintSend();
     if (on) {
-      busy(state === 'waiting' ? $t('等你确认') : run && !run.node.classList.contains('wait') ? '' : [...logEl.querySelectorAll('.tool.going')].pop()?.doing || (goingCrew().length ? $t`${goingCrew().length} 个人在干活…` : $t('正在想…')), state === 'waiting');
+      busy(state === 'waiting' ? $t('等你确认') : run && !run.node.classList.contains('wait') ? '' : [...logEl.querySelectorAll('.tool.going')].pop()?.doing || (goingCrew().length ? crewText() : $t('正在想…')), state === 'waiting');
+      if (free && goingCrew().length) { busy(state === 'waiting' ? $t('等你确认') : crewText(), state === 'waiting'); run.started = Math.min(...goingCrew().map(r => r.at)); run.steps = 0; tick(); }
       if (e.started) { run.started = e.started; run.steps = e.steps; tick(); }
     } else {
       idle(); for (const r of goingCrew()) crewEnd(r, 'stopped');
@@ -253,10 +278,10 @@ function count(n) { chgCount += n; $('#nchg').textContent = chgCount || ''; $('#
 
 function reset() {
   es?.close(); es = null; seq = 0; live = null; group = null; idle(); unfinished = false; toolEls = {}; crewEls = {}; crewBox = null; askEls = {}; chgEls = {}; chgCount = 0; showUsage(); state = 'idle'; document.body.classList.remove('working');
-  logEl.replaceChildren(); $('#chglist').replaceChildren(); count(0); $('#send').hidden = false; $('#stop').hidden = true;
+  logEl.replaceChildren(); $('#chglist').replaceChildren(); count(0); queue = []; free = true; grants = []; $('#send').hidden = false; $('#stop').hidden = true;
 }
 function heading() {
-  const up = cur?.parent; $('#upbtn').hidden = !up || !!window.dash?.on(); $('#assistant').hidden = !!up;
+  const up = cur?.parent; $('#upbtn').hidden = !up || !!window.dash?.on(); $('#assistant').hidden = !!up; paintTeam();
   if (window.dash?.on()) return;
   $('#title').textContent = titled(cur?.title); const w = cur?.workspace || draftWs;
   $('#ws').textContent = tilde(w || ''); $('#ws').title = w + (cur || draftProject ? $t('\n点击浏览') : $t('\n点击更换'));
@@ -295,13 +320,13 @@ const list = () => window.sidebar?.refresh();
 
 const input = $('#input'), grow = () => { input.style.height = 'auto'; if (input.scrollHeight) input.style.height = input.scrollHeight + 'px'; };
 let inputW = 0; new ResizeObserver(() => { if (input.clientWidth !== inputW) { inputW = input.clientWidth; grow(); } }).observe(input);      // 从看板切回来、拖动面板时宽度会变，要重算高度
-input.oninput = () => { sessionStorage.input = input.value; grow(); };
+input.oninput = () => { sessionStorage.input = input.value; grow(); paintSend(); };
 async function sendText(text, voice = false) {
   if (!cur) openSession(await api('POST', '/sessions', { workspace: draftWs, assistant: $('#assistant').value, model: $('#model').value, ...draftSetup }));
   await api('POST', `/sessions/${cur.id}/messages`, { text, voice });
 }
 const send = guard(async () => {
-  const text = input.value.trim(); if (!text || state !== 'idle') return; await sendText(text); input.value = sessionStorage.input = ''; grow();
+  const text = input.value.trim(); if (!text) return; await sendText(text); input.value = sessionStorage.input = ''; grow(); paintSend();
 });
 input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } };
 $('#send').onclick = send; $('#stop').onclick = guard(() => api('POST', `/sessions/${cur.id}/stop`));
@@ -311,7 +336,7 @@ $('#new').onclick = () => draft(); $('#menu').onclick = () => document.body.clas
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'KeyE') { e.preventDefault(); $('#showpanel').click(); } if ((e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) && e.key === 'n') { e.preventDefault(); draft(); } });
 $('#showchanges').onclick = () => window.files.show('changes');
 $('#model').onchange = guard(async () => { paintDown(); await setModel(); });
-$('#assistant').onchange = guard(async () => { pickModel($('#assistant').value); if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { assistant: $('#assistant').value, model: $('#model').value, tools: null }); else draftSetup.tools = null; window.files.setupChanged(); });
+$('#assistant').onchange = guard(async () => { pickModel($('#assistant').value); if (cur) cur = await api('PATCH', '/sessions/' + cur.id, { assistant: $('#assistant').value, model: $('#model').value, tools: null }); else draftSetup.tools = null; window.files.setupChanged(); paintTeam(); });
 
 const setWs = w => { draftWs = w; draftSetup.folders = draftSetup.folders.filter(f => f.path !== w); heading(); window.files.setupChanged(); };
 // 选文件夹。用自己的窗口，不直接弹系统的：系统那个是另一个程序，偶尔会卡住，整个 PDA 跟着没反应
@@ -340,12 +365,15 @@ $('#ws').onclick = guard(async () => { if (cur || draftProject) return window.fi
 
 // 给 files.js 用：当前对话（或还没发出的新对话）的文件夹和工具
 window.pda = {
+  stateIcon, teamId: () => (cur ? cur.assistant : $('#assistant').value).split('/')[0].slice(4),
   el, api, guard, toast, md, tilde, titled, desk, pickFolder, changeCount: () => chgCount, loadInfo,
   setup: () => { const s = cur || { workspace: draftWs || info?.default_workspace || '/', ...draftSetup }; return { workspace: s.workspace, folders: s.folders, tools: s.tools, all: info.tools, defaults: info.assistants.find(a => a.id === $('#assistant').value)?.tools || [] }; },
   // 下拉框：第一项是「跟随默认」
   options(sel, xs, none, value) { sel.replaceChildren(...[{ id: '', name: none }, ...xs].map(x => { const o = el('option', '', x.name); o.value = x.id; return o; })); sel.value = value || ''; if (sel.selectedIndex < 0) sel.value = ''; },
   modelOptions(sel, none, value) { const o = el('option', '', none); o.value = ''; sel.replaceChildren(o, ...[...$('#model').children].map(n => { const c = n.cloneNode(true); if (c.dataset.src) c.label = c.dataset.label; for (const o of c.matches('option') ? [c] : c.children) { o.disabled = false; o.textContent = o.dataset.label ?? o.textContent; } return c; })); if (value && ![...sel.options].some(x => x.value === value)) { const e = el('option', '', value.split('::').pop()); e.value = value; sel.append(e); } sel.value = value || ''; },
   useAssistant(id) { if (cur || window.dash?.on()) draft(); $('#assistant').value = id; $('#assistant').onchange(); },
+  doing(t) { const i = t.indexOf(' '), n = t.slice(0, i); return (NAMES[n] || n) + ' ' + t.slice(i + 1); },
+  grants: () => cur ? grants : [],
   sendText, state: () => state, open: openSession, draft, visit, heading, current: () => cur, draftProject: () => draftProject, info: () => info,
   renamed(s) { if (cur?.id === s.id) { cur = { ...cur, title: s.title, project: s.project }; heading(); } },
   async saveSetup(p) {

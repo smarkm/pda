@@ -21,7 +21,7 @@ class Store:
             enabled INTEGER, next REAL, last REAL, last_session TEXT, error TEXT, created REAL);
         """)
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(sessions)")}
-        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER"), ("usage", "TEXT"), ("parent", "TEXT"), ("job", "TEXT")):          # 旧数据库补上新列
+        for col, kind in (("folders", "TEXT"), ("tools", "TEXT"), ("project", "TEXT"), ("unread", "INTEGER"), ("usage", "TEXT"), ("parent", "TEXT"), ("job", "TEXT"), ("allowed", "TEXT")):          # 旧数据库补上新列
             if col not in have:
                 self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {kind}")
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(panels)")}

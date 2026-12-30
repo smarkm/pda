@@ -185,6 +185,7 @@ class VoiceSet(BaseModel):
     zh: str = Field("", max_length=120)
     en: str = Field("", max_length=120)
     rate: float = Field(ge=.5, le=2)
+    barge: Literal["on", "off"] = "on"
 
 
 class Decision(BaseModel):
@@ -215,6 +216,7 @@ def create_app(token: str) -> FastAPI:
     async def life(app):
         app.state.e = Engine()
         app.state.e.notify = getattr(app.state, "notify", None)
+        app.state.e.resume()
         jobs = [asyncio.create_task(app.state.e.scheduler()), asyncio.create_task(app.state.e.panel_loop())]
         yield
         for j in jobs:
@@ -332,6 +334,10 @@ def create_app(token: str) -> FastAPI:
         local = [m.id for m in e().cfg.models if discover.is_local(m)]
         return {"orgs": [{"id": i, **o.model_dump()} for i, o in good.items()], "bad": bad, "folder": str(org.DIR), "local": local,
                 "templates": [org.Org.model_validate(t).model_dump() for t in org.templates()]}
+
+    @app.get("/api/orgs/live")
+    def org_live(chat: str = ""):
+        return e().busy_people(chat or None)
 
     def save_org(id, b: org.Org):
         for p in [b.chief, *(x for t in b.teams for x in [t.lead, *t.members] if x)]:
@@ -546,7 +552,7 @@ def create_app(token: str) -> FastAPI:
     @app.post("/api/schedules/{id}/run")
     async def run_schedule(id: str):
         s = one_schedule(id)
-        if s["last_session"] in e().runs:
+        if s["last_session"] and e().state(s["last_session"]) != "idle":
             raise HTTPException(409, "上一次还没跑完")
         try:
             return e().start_schedule(s)
@@ -558,7 +564,7 @@ def create_app(token: str) -> FastAPI:
         s = need(sid)
         if b.folders is not None:
             e().store.setup(sid, folders=clean_folders(s["workspace"], b.folders))
-            e().allowed.get(sid, set()).difference_update({"write", "cmd:files"})      # 之前的「都允许改文件」不自动扩大到新文件夹
+            e().grant(sid, "write", "cmd:files", off=True)      # 之前的「都允许改文件」不自动扩大到新文件夹
         if "tools" in b.model_fields_set:                      # 传 null 表示恢复成助手默认
             e().store.setup(sid, tools=None if b.tools is None else e().cfg.known_tools(b.tools))
         if b.title and b.title.strip():
@@ -583,7 +589,7 @@ def create_app(token: str) -> FastAPI:
         if not b.text.strip():
             raise HTTPException(400, "内容是空的")
         try:
-            e().send(sid, b.text, b.voice)
+            e().say(sid, b.text, b.voice)
         except RuntimeError as x:
             raise HTTPException(409, str(x))
         return {"ok": True}
@@ -732,9 +738,20 @@ def create_app(token: str) -> FastAPI:
         e().store.put("notify", b.model_dump())
         return {"ok": True}
 
+    @app.post("/api/sessions/{sid}/hush")
+    async def hush(sid: str):
+        need(sid)
+        return {"waiting": await e().hush(sid)}
+
     @app.post("/api/sessions/{sid}/stop")
     async def stop(sid: str):
-        e().stop(sid)
+        e().halt(sid)
+        return {"ok": True}
+
+    @app.delete("/api/sessions/{sid}/grants/{name}")
+    def ungrant(sid: str, name: str):
+        need(sid)
+        e().grant(sid, name, off=True)
         return {"ok": True}
 
     @app.post("/api/sessions/{sid}/approvals/{aid}")
