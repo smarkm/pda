@@ -201,10 +201,11 @@ zsh make-dmg.command
 
 ## 官网
 
-在 `docs/`，一个静态页面，中英文按浏览器语言自动选。开源后：
+<https://pda.freecoop.net>。在 `docs/`，一个静态页面，中英文按浏览器语言自动选。开源后：
 
 1. 把 `docs/index.html` 里的 `REPO` 改成仓库地址，GitHub 链接和安装命令会跟着变
 2. 仓库「Settings → Pages」选 `main` 分支的 `/docs` 文件夹
+3. 域名写在 `docs/CNAME`；域名管理处要有一条 CNAME 记录：`pda` → `<GitHub 用户名>.github.io`。自己改版发布时换成你的域名，或删掉这个文件，并改 `docs/index.html` 开头的网址
 
 截图在 `docs/img`（示例数据）。改了中文标题要重新生成标题字体，见 `docs/fonts.py`。字体 ZCOOL QingKe HuangYou、Fredoka、Figtree 均为 OFL 许可。
 

@@ -1,7 +1,7 @@
 # 功能演进 / Changelog
 
-PDA 是怎么一步步长出来的。每一段对应一次提交。
-How PDA grew. Each section matches one commit.
+PDA 是怎么一步步长出来的。每一段是一个里程碑。
+How PDA grew. Each section is a milestone.
 
 ## 开源准备 / Ready to share
 
