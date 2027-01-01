@@ -51,10 +51,11 @@ button,.btn{font:inherit;color:inherit;cursor:pointer}.btn{display:inline-flex;a
 .ask{border-radius:16px;background:var(--lilac);padding:13px 15px;display:grid;gap:10px}.ask div{display:flex;gap:8px}.ask pre{padding:9px 12px;border-radius:10px;background:var(--white);color:#14573f;font-size:14px;line-height:1.55}.ask .btn{min-height:44px;padding:0 20px;border-radius:22px}
 .chat table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}.chat td,.chat th{padding:4px 8px;text-align:right;border-bottom:1px solid #dcdde3}.chat td:first-child,.chat th:first-child{text-align:left}.chat .best{background:var(--lime);font-weight:700}
 .again{align-self:flex-start;border:0;background:none;text-decoration:underline;text-underline-offset:4px;padding:8px 0;margin-top:auto;min-height:44px}
+#more{display:none;place-items:center;width:44px;height:44px;margin-right:-10px;border:0;background:none;padding:0}#more svg{width:26px;fill:none;stroke:var(--ink);stroke-width:2.6;stroke-linecap:round}#more .c,.open #more .o{display:none}.open #more .c{display:inline}
 .love{display:inline-flex;align-items:center;gap:7px}.love svg{width:18px;fill:#ff5c8a;stroke:var(--ink);stroke-width:2;transition:scale .2s}.love:hover svg{scale:1.2}footer .love svg{stroke:none}
-@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}.face{width:min(86%,360px);margin-bottom:-22px}.top{gap:16px}.top .hide{display:none}}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}.face{width:min(86%,360px);margin-bottom:-22px}.top{gap:4px 18px;flex-wrap:wrap}.top .hide{display:none}#more{display:grid}.open .top .hide{display:flex;order:1;flex-basis:100%;padding:11px 0;font-size:18px;border-top:1px solid #14161f2b}.open{box-shadow:0 2px 0 var(--ink);max-height:100dvh;overflow-y:auto}}
 </style>
-<div class="bar"><nav class="top w"><b>PDA</b><a class="hide" href="#film">宣传片</a><a class="hide" href="#make">定制</a><a class="hide" href="#model">隐私</a><a class="hide" href="#work">看效果</a><a href="#install">安装</a><a href="https://github.com/smarkm/pda">GitHub</a><a class="love hide" href="https://github.com/smarkm/pda?sponsor=1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C5 15.5 2 12.2 2 8.4A5.4 5.4 0 0 1 12 5.6 5.4 5.4 0 0 1 22 8.4C22 12.2 19 15.5 12 21z"/></svg><span>赞助</span></a><a id="lang" href="../" hreflang="en" lang="en">English</a></nav></div>
+<div class="bar"><nav class="top w"><b>PDA</b><a class="hide" href="#film">宣传片</a><a class="hide" href="#make">定制</a><a class="hide" href="#model">隐私</a><a class="hide" href="#work">看效果</a><a href="#install">安装</a><a class="hide" href="https://github.com/smarkm/pda">GitHub</a><a class="love hide" href="https://github.com/smarkm/pda?sponsor=1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C5 15.5 2 12.2 2 8.4A5.4 5.4 0 0 1 12 5.6 5.4 5.4 0 0 1 22 8.4C22 12.2 19 15.5 12 21z"/></svg><span>赞助</span></a><a id="lang" href="../" hreflang="en" lang="en">English</a><button id="more" type="button" aria-expanded="false" aria-label="Menu 菜单"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="o" d="M3 7h18M3 12h18M3 17h18"/><path class="c" d="M5 5l14 14M19 5L5 19"/></svg></button></nav></div>
 <div class="w">
   <header class="hero">
     <div><h1>你的助手&#10;你来捏</h1>
@@ -215,6 +216,11 @@ footer{background:var(--ink);color:var(--white)}footer .w{display:flex;flex-wrap
   // ---- 宣传片：点了才下载 ----
   const vid = $('#vid'), watch = () => { $('#play').hidden = true; vid.controls = true; vid.play().catch(() => {}); vid.focus({ preventScroll: true }); };
   $('#play').onclick = watch; $('[data-play]').addEventListener('click', watch);
+
+  // ---- 手机上的菜单 ----
+  const bar = $('.bar'), more = $('#more'), menu = on => { bar.classList.toggle('open', on); more.setAttribute('aria-expanded', String(on)); };
+  more.onclick = () => menu(!bar.classList.contains('open')); bar.addEventListener('click', e => { if (e.target.closest('a:not([aria-expanded])')) menu(false); });
+  addEventListener('click', e => { if (!bar.contains(e.target) && !e.target.closest('#sponsor')) menu(false); }); addEventListener('keydown', e => { if (e.key === 'Escape') menu(false); });
 
   // ---- 赞助：中文页在按钮旁边弹出，网址带 #sponsor 也会打开；英文页直接去 GitHub ----
   const gift = $('#sponsor');

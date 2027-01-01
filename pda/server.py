@@ -211,6 +211,13 @@ class Text(BaseModel):
     text: str
 
 
+class FileText(BaseModel):
+    root: str
+    path: str
+    text: str
+    version: str = ""
+
+
 def create_app(token: str) -> FastAPI:
     @asynccontextmanager
     async def life(app):
@@ -812,6 +819,10 @@ def create_app(token: str) -> FastAPI:
     @app.get("/api/fs/read")
     def fs_read(root: str, path: str):
         return fs(files.read, root, path)
+
+    @app.put("/api/fs/write")
+    def fs_write(b: FileText):
+        return fs(files.write, b.root, b.path, b.text, b.version)
 
     @app.post("/api/fs/clear-scratch")
     def clear_scratch(b: Text):

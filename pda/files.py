@@ -1,5 +1,5 @@
-"""给界面用的文件浏览：列目录、按名字找、预览。只读。"""
-import mimetypes, os
+"""给界面用的文件浏览：列目录、按名字找、预览，和用户自己改文本文件。"""
+import hashlib, mimetypes, os
 from pathlib import Path
 
 from . import docs
@@ -100,6 +100,32 @@ def read(root, path):
     if size > MAX_TEXT:
         return {"kind": "large", "size": size}
     try:
-        return {"kind": "text", "size": size, "content": p.read_bytes().decode("utf-8")}
+        raw = p.read_bytes()
+        return {"kind": "text", "size": size, "content": raw.decode("utf-8"), "version": stamp(raw)}
     except UnicodeDecodeError:
         return {"kind": "binary", "size": size}
+
+
+def stamp(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def write(root, path, text, version=""):
+    """存用户在面板里改的文本文件。version 是打开时的内容；之后别处改过就不存，让用户决定要不要覆盖（不带 version）。"""
+    p = locate(root, path)
+    if not p.is_file() or docs.is_doc(p) or image_type(p):
+        raise ValueError("这种文件不能在这里改")
+    old = p.read_bytes()
+    try:
+        old.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("这种文件不能在这里改")
+    if version and stamp(old) != version:
+        return {"conflict": True}
+    text = text.replace("\r\n", "\n")      # 输入框只认 \n，原来是 Windows 换行的就还给它
+    new = (text.replace("\n", "\r\n") if b"\r\n" in old else text).encode("utf-8")
+    if len(new) > MAX_TEXT:
+        raise ValueError("内容太长了，这里最多存 1 MB")
+    if new != old:
+        p.write_bytes(new)
+    return {"version": stamp(new)}

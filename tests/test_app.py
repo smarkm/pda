@@ -687,6 +687,11 @@ def test_http_guard():
         assert get("index").json()["paths"] == ["a.md", "b.bin", "esc", "p.svg", "sub/", "sub/deep.txt"]
         assert get("search", q="A MD").json()["files"] == ["a.md"]
         assert "sandbox" in get("raw", path="p.svg").headers["content-security-policy"] and get("raw", path="a.md").status_code == 400
+        put = lambda path, text, v="": c.put("/api/fs/write", json={"root": str(d), "path": path, "text": text, "version": v}); v = get("read", path="a.md").json()["version"]
+        v2 = put("a.md", "# 改了\n", v).json()["version"]; assert (d / "a.md").read_text("utf-8") == "# 改了\n" and v2 == get("read", path="a.md").json()["version"] != v
+        (d / "a.md").write_bytes(b"x\r\ny\r\n"); assert put("a.md", "mine", v2).json() == {"conflict": True} and (d / "a.md").read_bytes() == b"x\r\ny\r\n"      # 别处改过，不盖掉
+        put("a.md", "x\nz\n"); assert (d / "a.md").read_bytes() == b"x\r\nz\r\n"; (d / "a.md").write_text("# hi")      # 保留 Windows 换行
+        assert [put(x, "y").status_code for x in ("b.bin", "p.svg", "sub", "gone", "../x", "esc/hosts")] == [400] * 6 and put("a.md", "字" * 400_000).status_code == 400
         assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 400
         tools.Roots(d).prepare_scratch(); assert c.post("/api/fs/clear-scratch", json={"text": str(d)}).status_code == 200 and not (d / ".tmp").exists()
         assert "订阅地址" in c.post("/api/panels", json={"type": "feed", "title": "a", "config": {"urls": ""}}).json()["detail"]

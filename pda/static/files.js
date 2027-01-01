@@ -3,8 +3,8 @@
   const $ = s => document.querySelector(s), panel = $('#panel'), tree = $('#tree'), doc = $('#pdoc'), tabsEl = $('#ptabs');
   const { el, api, guard, toast, md, desk, setup, saveSetup } = window.pda;
   const base = p => p.split('/').filter(Boolean).pop() || '/';
-  const q = o => new URLSearchParams(o).toString();
-  const openDirs = new Set(), docs = []; let active = 'files', searching = 0;
+  const q = o => new URLSearchParams(o).toString(), MAC = /Mac/.test(navigator.platform);
+  const openDirs = new Set(), docs = [], drafts = new Map(); let active = 'files', searching = 0;
 
   // ---- 面板 ----
   const remember = () => { sessionStorage.panel = panel.hidden ? '' : '1'; $('#showpanel').setAttribute('aria-expanded', !panel.hidden); };
@@ -17,12 +17,34 @@
   function drawTabs() {
     const n = window.pda.changeCount();
     const tab = (t, name, title, closable) => {
-      const d = el('div', 'ttab' + (active === t ? ' on' : '')), b = el('button', '', name); b.title = title || name; b.onclick = () => select(t); d.append(b);
-      if (closable) { const x = el('button', '', '✕'); x.setAttribute('aria-label', $t('关闭 ') + name); x.onclick = () => { const i = docs.indexOf(t); docs.splice(i, 1); select(active === t ? docs[i] || docs[i - 1] || 'files' : active); }; d.append(x); }
+      const d = el('div', 'ttab' + (active === t ? ' on' : '') + (dirty(t) ? ' dirty' : '')), b = el('button', '', name); b.title = title || name; b.onclick = () => select(t); d.append(b);
+      if (closable) { const x = el('button', '', '✕'); x.setAttribute('aria-label', $t('关闭 ') + name); x.onclick = () => { if (!drop(t)) return; const i = docs.indexOf(t); docs.splice(i, 1); select(active === t ? docs[i] || docs[i - 1] || 'files' : active); }; d.append(x); }
       return d;
     };
     tabsEl.replaceChildren(tab('files', $t('文件')), tab('changes', $t('改动') + (n ? ' ' + n : '')), ...docs.map(d => tab(d, base(d.path), d.root + '/' + d.path, true)));
   }
+
+  // ---- 改文本文件 ----
+  // 草稿按文件记，切标签、换对话、助手改了别的文件，都不会冲掉没保存的字。没关 PDA 就一直在
+  const keyOf = d => d.root + '\0' + d.path, dirty = d => { const x = drafts.get(keyOf(d)); return !!x && x.text !== x.saved; };
+  const drop = d => { if (dirty(d) && !confirm($t`「${base(d.path)}」还没保存，放弃修改？`)) return false; drafts.delete(keyOf(d)); return true; };
+  const save = guard(async d => {
+    const x = drafts.get(keyOf(d)); if (!x || x.busy) return; x.busy = true;
+    try {
+      const text = x.text, put = version => api('PUT', '/fs/write', { root: d.root, path: d.path, text, version });
+      let r = await put(x.version); if (r.conflict) { if (!confirm($t('这个文件在别处改过了。用你现在的内容覆盖？'))) return; r = await put(''); }
+      x.version = r.version; x.saved = text; toast($t('已保存')); paintDraft(d);
+    } finally { x.busy = false; }
+  });
+  function paintDraft(d) { drawTabs(); if (doc.shown !== d) return; const on = dirty(d), s = doc.querySelector('.dsave'), c = doc.querySelector('.dend'); if (s) s.disabled = !on; if (c) c.textContent = on ? $t('放弃修改') : $t('完成'); }
+  function editor(d, bar) {
+    const x = drafts.get(keyOf(d)), t = el('textarea', 'dedit'), s = el('button', 'pri dsave', $t('保存')), c = el('button', 'ghost dend', $t('完成'));
+    t.value = x.text; t.spellcheck = false; t.setAttribute('aria-label', d.path); s.title = MAC ? '⌘S' : 'Ctrl+S';
+    t.oninput = () => { const was = dirty(d); x.text = t.value; if (dirty(d) !== was) paintDraft(d); };
+    t.onscroll = () => x.top = t.scrollTop; s.onclick = () => save(d); c.onclick = () => { if (drop(d)) { drawTabs(); drawDoc(d); } };
+    bar.append(c, s); return t;
+  }
+  addEventListener('keydown', e => { if ((MAC ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && !panel.hidden && typeof active !== 'string' && drafts.has(keyOf(active))) { e.preventDefault(); if (dirty(active)) save(active); } });
 
   // ---- 文件树 ----
   const roots = () => { const s = setup(); return [{ path: s.workspace, main: true }, ...s.folders]; };
@@ -33,7 +55,7 @@
   const actions = (root, path) => { const s = el('span', 'acts'); s.append(act('@', $t('引用到对话'), () => quote(root, path))); if (desk) s.append(act('↗', $t('在访达中显示'), () => desk.reveal(abs(root, path)))); return s; };
 
   // ---- 选择：和访达一样，单击选中，Shift 连选，⌘（其他系统 Ctrl）加选；双击或小图标打开 ----
-  const picked = new Map(), MAC = /Mac/.test(navigator.platform); let anchor = null;      // 键 → {root, path, dir}
+  const picked = new Map(); let anchor = null;      // 键 → {root, path, dir}
   const shown = () => [...tree.querySelectorAll('.frow[data-key]')].filter(r => r.offsetParent);
   function paintPick() {
     // 选中后，操作按钮就出现在搜索框那一行，离文件最近；高度一样，下面的列表不会跳
@@ -146,13 +168,20 @@
     toast(!r ? $t`已用系统应用打开 ${name}` : r === 'runs' ? $t('这类文件一打开就会运行，所以只在访达里显示了') : r === 'noapp' ? $t('没有能打开这种文件的应用') : $t('文件不在了，刷新看看'));
   });
   async function drawDoc(d) {
+    const draft = drafts.get(keyOf(d)); if (draft && doc.shown === d && doc.querySelector('.dedit')) return;      // 正在改，别重画
     const bar = el('div', 'dbar'), body = el('div', 'dbody'), isMd = /\.(md|markdown)$/i.test(d.path), top = d === doc.shown ? doc.lastChild?.scrollTop : 0;
     const p = el('span', 'path2', d.path); p.title = abs(d.root, d.path); bar.append(p);
     if (desk?.openFile) { const o = el('button', 'ghost', $t('用系统应用打开')); o.onclick = () => outside(d.root, d.path); bar.append(o); }
-    if (isMd) { const b = el('button', 'ghost', d.source ? $t('看排版') : $t('看原文')); b.onclick = () => { d.source = !d.source; drawDoc(d); }; bar.append(b); }
+    if (isMd && !draft) { const b = el('button', 'ghost', d.source ? $t('看排版') : $t('看原文')); b.onclick = () => { d.source = !d.source; drawDoc(d); }; bar.append(b); }
     bar.append(actions(d.root, d.path));
+    if (draft) { const t = editor(d, bar); doc.replaceChildren(bar, t); doc.shown = d; paintDraft(d); t.scrollTop = draft.top || 0; t.focus({ preventScroll: true }); return; }
     try {
       const f = await api('GET', '/fs/read?' + q({ root: d.root, path: d.path })); if (active !== d) return;
+      if (f.kind === 'text') {
+        const b = el('button', 'ghost', $t('编辑')), ro = setup().folders.some(x => x.path === d.root && x.readonly); b.disabled = ro; if (ro) b.title = $t('这个文件夹设成了只读');
+        b.onclick = () => { const s = f.content.replace(/\r\n/g, '\n'), k = body.scrollTop / Math.max(1, body.scrollHeight - body.clientHeight); drafts.set(keyOf(d), { text: s, saved: s, version: f.version }); drawDoc(d).then(() => { const t = doc.querySelector('.dedit'); t.setSelectionRange(0, 0); t.scrollTop = k * (t.scrollHeight - t.clientHeight); }); };
+        bar.lastChild.before(b);
+      }
       if (f.kind === 'image') { const i = el('img'); i.alt = d.path; i.src = '/api/fs/raw?' + q({ root: d.root, path: d.path, v: f.version }); body.append(i); }
       else if (f.kind === 'sheets') body.append(sheetView(d, f.sheets));
       else if (f.kind === 'doc') { const n = el('div', 'ai'); if (/\.docx$/i.test(d.path)) n.innerHTML = md(f.content); else n.append(el('pre', 'plain', f.content)); body.append(n); }
