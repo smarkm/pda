@@ -210,9 +210,10 @@
   function drawPop() {
     const { tools, defaults, all, folders } = setup(), on = new Set(tools ?? defaults);
     const add = el('button', 'wide', $t('添加文件夹…')); add.onclick = () => { pop.hidePopover(); addFolder(); };
+    const pic = el('button', 'wide', $t('添加图片…')); pic.onclick = () => { pop.hidePopover(); $('#shotfile').click(); };
     const list = all.map(t => { const l = el('label', 'mrow'), c = el('input'); c.type = 'checkbox'; c.checked = on.has(t.id); c.onchange = guard(async () => { c.checked ? on.add(t.id) : on.delete(t.id); await saveSetup({ tools: all.map(x => x.id).filter(x => on.has(x)) }); drawPop(); }); l.append(c, el('span', '', t.name), el('span', 'note', t.id.startsWith('mcp:') ? $t('工具服务') : '')); return l; });
     const reset = el('button', 'ghost', $t('恢复助手默认')); reset.hidden = !tools; reset.onclick = guard(async () => { await saveSetup({ tools: null }); drawPop(); });
-    pop.replaceChildren(add, el('div', 'note', folders.length ? $t`已添加 ${folders.length} 个文件夹` : $t('助手只能碰主文件夹和你添加的文件夹')), el('b', '', $t('这个对话能用的工具')), ...list, reset);
+    pop.replaceChildren(pic, add, el('div', 'note', folders.length ? $t`已添加 ${folders.length} 个文件夹` : $t('助手只能碰主文件夹和你添加的文件夹')), el('b', '', $t('这个对话能用的工具')), ...list, reset);
   }
   pop.addEventListener('beforetoggle', e => { if (e.newState === 'open') { drawPop(); const r = $('#addbtn').getBoundingClientRect(); pop.style.left = r.left + 'px'; pop.style.bottom = innerHeight - r.top + 8 + 'px'; } });
   function chips() {

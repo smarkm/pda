@@ -20,7 +20,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import abilities, config, discover, hub, net, org, panels, place, safe, schedule, sources, tools, voice
+from . import abilities, config, discover, hub, images, net, org, panels, place, safe, schedule, sources, tools, voice
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -87,7 +87,8 @@ def tokens(s: str) -> int:
 def measure(req) -> dict:
     c = req.config
     decl = [d.model_dump_json(exclude_none=True) for t in c.tools or [] for d in getattr(t, "function_declarations", None) or []]
-    out = {"history": tokens("".join(x.model_dump_json(exclude_none=True) for x in req.contents)),
+    shots = [p for x in req.contents for p in x.parts or [] if p.inline_data]      # 图片按张估，不能把编码后的字数算进去
+    out = {"history": tokens("".join(p.model_dump_json(exclude_none=True) for x in req.contents for p in x.parts or [] if not p.inline_data)) + 1100 * len(shots),
            "tools": tokens("".join(decl)), "system": tokens(str(c.system_instruction or ""))}
     return {**out, "total": sum(out.values())}
 
@@ -95,7 +96,7 @@ def measure(req) -> dict:
 def friendly(e: BaseException) -> str:
     if isinstance(e, BaseExceptionGroup):
         e = e.exceptions[0]
-    s, name = str(e), type(e).__name__
+    s, name = re.sub(r"[A-Za-z0-9+/=]{200,}", "…", str(e)), type(e).__name__      # 有的服务会把整张图片原样报回来
     hints = {"AuthenticationError": "密钥不对或已失效", "RateLimitError": "额度用完或请求太频繁", "NotFoundError": "没有这个模型，检查配置里的模型名",
              "APIConnectionError": "连不上模型服务，检查地址或网络", "ContextWindowExceededError": "对话太长，超过了模型的上下文", "Timeout": "模型响应超时",
              "LlmCallsLimitExceededError": "这次步骤太多，已停下。发「继续」可以接着做"}
@@ -118,6 +119,7 @@ class Run:
         self.started, self.steps = time.time(), 0
         self.placing = {}                      # 正在往外放文件的命令 → 会新放的文件
         self.skill_note, self.used = "", {"sent": 0, "got": 0}
+        self.images, self.sent_images = [], 0                     # 这条消息贴的图片；最近一次请求带了几张
         self.seq, self.answer, self.marked, self.voice = None, "", False, False            # 用户那条消息的编号；最后的回答，给通知用
         self.roots = tools.Roots(session["workspace"], session["folders"])
         self.sent_out, self.status = 0, ""                        # 这次一共派了几件
@@ -139,6 +141,7 @@ class Engine:
         self.placed: dict[str, dict] = {}      # 会话 → 它自己从 .tmp 放到外面的文件，之后可以换成新版
         self.up: dict[str, tuple | None] = {}
         self.crew: dict[str, dict] = {}        # 对话 → 派出去还没做完的 {子对话: 任务}。总管回了话、这次回复结束了，他们照样继续
+        self.blind: set = set()                # 发了图片就出错的模型
         self.loose: set = set()                # 上面这些里，总管没在等的；做完要再叫他
         self.back: dict[str, list] = {}        # 对话 → 已经交回、总管还没看的结果
         self.last: dict[str, Run] = {}
@@ -501,12 +504,12 @@ class Engine:
             for kid in {x["sid"] for x in rows if x["seq"] >= seq and x["type"] == "crew" and "by" not in x}:
                 await self.delete(kid)                       # 当时派出去的人，过程一起删掉
             self.store.truncate(sid, seq)
-            if s["title"] == " ".join(me["text"].split())[:40]:
+            if s["title"] == (" ".join(me["text"].split())[:40] or "图片"):
                 self.store.q("UPDATE sessions SET title='新对话' WHERE id=?", sid)      # 标题取自这条消息的，跟着换
         finally:
             self.redoing.discard(sid)
         self.emit(sid, {"type": "reset"}, save=False)
-        self.send(sid, text)
+        self.send(sid, text, images=me.get("images"))
 
     async def invocation(self, sid, rows, seq):
         """这条消息（或它之后第一条）在 ADK 里的编号。老对话没记编号，从后往前按内容对。"""
@@ -528,26 +531,28 @@ class Engine:
                 left = left[:k]
         return next((found[x["seq"]] for x in users if x["seq"] >= seq and found.get(x["seq"])), None)
 
-    def send(self, sid, text, voice=False):
+    def send(self, sid, text, voice=False, images=None):
         s = self.ready(sid)
         if s["title"] == "新对话":
-            self.store.q("UPDATE sessions SET title=? WHERE id=?", " ".join(text.split())[:40], sid)
-        self.begin(s, text, {"type": "user", "text": text}, voice)
+            self.store.q("UPDATE sessions SET title=? WHERE id=?", " ".join(text.split())[:40] or "图片", sid)
+        self.begin(s, text, {"type": "user", "text": text, **({"images": images} if images else {})}, voice)
 
     def begin(self, s, text, event, voice=False):
         sid = s["id"]
         run = self.runs[sid] = self.last[sid] = Run(s)
-        run.voice = voice
+        run.voice, run.images = voice, event.get("images") or []
         self.keep(sid, s)
         run.seq = self.emit(sid, event)
         run.task = asyncio.create_task(self._run(run, text))
         self.emit_state(sid)
 
-    def say(self, sid, text, voice=False):
+    def say(self, sid, text, voice=False, images=None):
         """用户说一句。正忙着就先收下：总管在等人时马上叫他来回话，其他时候做完这一条再接着做。"""
         run = self.runs.get(sid)
         if not run:
-            return self.send(sid, text, voice)
+            return self.send(sid, text, voice, images)
+        if images:
+            raise RuntimeError("正在忙，图片等这一条做完再发")
         run.inbox.append(text)
         self.keep(sid, run.session)
         if run.waiting:
@@ -728,8 +733,12 @@ class Engine:
             status = "stopped"
         except Exception as e:
             log.exception("对话 %s 出错", sid[:8])
-            run.answer = "出错了：" + friendly(e)
-            self.emit(sid, {"type": "error", "text": friendly(e)})
+            why = friendly(e)
+            if run.sent_images and images.CANT.search(str(e)):      # 记下来：以后在这个对话里不再把旧图片发给它，不然每句话都会出错
+                self.blind.add((self.model(run.session["model"]) or self.model(self.cfg.default_model)).model)
+                why = "这个模型可能看不了图片，换一个能看图的模型再点「重试」。\n" + why
+            run.answer = "出错了：" + why
+            self.emit(sid, {"type": "error", "text": why})
         finally:
             self.runs.pop(sid, None)
             run.status = status
@@ -755,6 +764,10 @@ class Engine:
         me = org.post(a.id)
         people = me.reach() if me else {}
         m = self.model(run.session["model"]) or self.model(cfg.default_model)
+        if m and images.folder(sid).exists() and await images.sees(m) is False:      # 对话里有图，中途换成了看不了图的模型
+            if run.images:
+                raise RuntimeError(f"「{m.name}」看不了图片，换一个能看图的模型再发")
+            self.blind.add(m.model)
 
         async def before_tool(tool, args, tool_context):
             if tool.name in (OPEN, ASSIGN):
@@ -873,6 +886,7 @@ class Engine:
                          after_tool_callback=after_tool, on_tool_error_callback=tool_error)
         size = {}
         def before_model(callback_context, llm_request):
+            run.sent_images = images.trim(llm_request.contents, m.model in self.blind and not run.images)
             size.update(measure(llm_request))
             if not run.marked:
                 run.marked = True
@@ -882,7 +896,7 @@ class Engine:
             token_threshold=int(m.context * 0.7), event_retention_size=12))
         runner = Runner(app=app, session_service=self.adk_sessions, auto_create_session=True)
         said = False
-        async for ev in runner.run_async(user_id=USER, session_id=sid, new_message=types.Content(role="user", parts=[types.Part(text=said_text)]),
+        async for ev in runner.run_async(user_id=USER, session_id=sid, new_message=types.Content(role="user", parts=[types.Part(text=said_text or "看看我发的图片。"), *images.parts(sid, run.images)]),
                                          run_config=RunConfig(streaming_mode=StreamingMode.SSE, max_llm_calls=cfg.max_steps)):
             if ev.error_code or ev.error_message:
                 raise RuntimeError(ev.error_message or str(ev.error_code))
@@ -1045,6 +1059,7 @@ class Engine:
             await self.delete(k["id"])
         self.up.pop(sid, None)
         self.store.delete_session(sid)
+        images.drop(sid)
         self.allowed.pop(sid, None)
         self.placed.pop(sid, None)
         await self.adk_sessions.delete_session(app_name=APP, user_id=USER, session_id=sid)

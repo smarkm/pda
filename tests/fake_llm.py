@@ -26,11 +26,12 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/api/show":
             name = json.loads(self.rfile.read(int(self.headers["content-length"])))["model"]
-            caps = {"gemma:2b": ["completion"], "bge-m3:latest": ["embedding"]}.get(name, ["completion", "tools"])
+            caps = {"gemma:2b": ["completion"], "bge-m3:latest": ["embedding"], "vl": ["completion", "tools", "vision"]}.get(name, ["completion", "tools"])
             return self.reply({"capabilities": caps, "model_info": {"x.context_length": 8192}})
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         requests.append(body)
         msgs = body["messages"]
+        if body["model"] == "fake-big" and "image_url" in json.dumps(msgs): return self.reply({"error": {"message": "Only 'text' content type is supported."}}, 400)
         text = lambda m: m["content"] if isinstance(m["content"], str) else "".join(p.get("text", "") for p in m["content"] or [])
         i = max(i for i, m in enumerate(msgs) if m["role"] == "user")
         found = None if re.search("程序刚才重启|你没有安排", text(msgs[i])) else re.search(r"\[\[(.*)\]\]", text(msgs[i]), re.S)      # 重启后的说明里引用了旧任务，不当成剧本

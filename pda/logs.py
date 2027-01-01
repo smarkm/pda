@@ -10,6 +10,7 @@ SECRETS = [
     (re.compile(r"(?i)(\b(?:bearer|basic)\s+)[\w.~+/=-]{8,}"), r"\1•••"),
     (re.compile(r"(?i)([\"']?\b(?:authorization|x-subscription-token|x-api-key|api[_-]?key|access_token|token|secret|password)\b[\"']?\s*[=:]\s*[\"']?)(?!bearer\b|basic\b)[^\s\"',&})]{6,}"), r"\1•••"),
     (re.compile(r"\b(?:sk|tvly|ghp|gho|xox[abp]|AIza|BSA)[-_\w]{12,}"), "•••"),
+    (re.compile(r"[A-Za-z0-9+/]{400,}=*"), "…"),                    # 图片编码：有的服务出错时会原样报回来
     (re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)", re.S), "•••"),
 ]
 

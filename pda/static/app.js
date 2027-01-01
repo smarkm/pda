@@ -116,7 +116,8 @@ function summarize(g) {
 
 // ---- 重试和编辑：回到某条消息之前重新来 ----
 function addUser(e) {
-  const w = el('div', 'uwrap'), acts = el('div', 'uacts'), b = el('div', 'user', e.text); w.seq = e.seq; w.text = e.text;
+  const w = el('div', 'uwrap'), acts = el('div', 'uacts'), b = el('div', 'user', e.text); w.seq = e.seq; w.text = e.text; w.images = e.images || [];
+  if (w.images.length) { const s = el('div', 'ushots'); s.append(...w.images.map(n => thumb(`/api/sessions/${cur.id}/images/${n}`))); w.append(s); b.hidden = !e.text; }
   const btn = (t, label, f) => { const x = el('button', 'ghost', t); x.title = label; x.setAttribute('aria-label', label); x.onclick = f; return x; };
   acts.append(btn($t('编辑'), $t('改一下这条消息，从这里重新来'), () => editUser(w)), btn($t('重试'), $t('用同样的内容重新来'), () => redo(w, w.text))); w.append(b, acts); add(w);
 }
@@ -128,9 +129,9 @@ function editUser(w) {
   if (state !== 'idle') return; const t = el('textarea', 'field'), row = el('div', 'row'), no = el('button', '', $t('取消')), yes = el('button', 'pri', $t('重新发送')), b = w.querySelector('.user'), old = [...w.children];
   const fit = () => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }, back = () => { w.classList.remove('editing'); w.replaceChildren(...old); };
   t.value = w.text; t.setAttribute('aria-label', $t('编辑消息')); t.oninput = fit; no.onclick = back;
-  yes.onclick = async () => { if (!t.value.trim()) return; yes.disabled = true; try { await redo(w, t.value.trim()); } finally { yes.disabled = false; } };
+  yes.onclick = async () => { if (!t.value.trim() && !w.images.length) return; yes.disabled = true; try { await redo(w, t.value.trim()); } finally { yes.disabled = false; } };
   t.onkeydown = e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); yes.click(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); back(); } };
-  row.append(el('span', 'note', $t('回车重新发送，⇧ 回车换行')), el('span', 'sp'), no, yes); w.classList.add('editing'); w.replaceChildren(t, row); fit(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+  row.append(el('span', 'note', $t('回车重新发送，⇧ 回车换行')), el('span', 'sp'), no, yes); w.classList.add('editing'); w.replaceChildren(...w.querySelectorAll('.ushots'), t, row); fit(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
 }
 // 会丢掉后面的消息、或者之后改过文件时，先问
 function askRedo(later, files) {
@@ -180,7 +181,7 @@ function crewEnd(r, status, e = {}) {
 // 忙的时候说的话：排队的先显示在最后
 let queue = [], free = true, grants = []; const qbox = el('div', 'queue');
 function paintQueue() { qbox.replaceChildren(...queue.map(t => el('div', 'user', t)), el('div', 'note', $t('做完这一条就接着做'))); if (queue.length) { const end = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80; logEl.append(qbox); if (end) chat.scrollTop = chat.scrollHeight; } else qbox.remove(); }
-function paintSend() { const on = state !== 'idle'; $('#stop').hidden = !on; $('#send').hidden = on && !free && !$('#input').value.trim(); $('#stop').title = on && goingCrew().length ? $t('停掉总管和所有在干活的人') : ''; }
+function paintSend() { const on = state !== 'idle'; $('#stop').hidden = !on; $('#send').hidden = on && !free && !$('#input').value.trim() && !shots.length; $('#stop').title = on && goingCrew().length ? $t('停掉总管和所有在干活的人') : ''; }
 const crewText = () => $t`${goingCrew().length} 个人在干活，你可以接着说话`;
 
 const handlers = {
@@ -321,12 +322,43 @@ const list = () => window.sidebar?.refresh();
 const input = $('#input'), grow = () => { input.style.height = 'auto'; if (input.scrollHeight) input.style.height = input.scrollHeight + 'px'; };
 let inputW = 0; new ResizeObserver(() => { if (input.clientWidth !== inputW) { inputW = input.clientWidth; grow(); } }).observe(input);      // 从看板切回来、拖动面板时宽度会变，要重算高度
 input.oninput = () => { sessionStorage.input = input.value; grow(); paintSend(); };
-async function sendText(text, voice = false) {
-  if (!cur) openSession(await api('POST', '/sessions', { workspace: draftWs, assistant: $('#assistant').value, model: $('#model').value, ...draftSetup }));
-  await api('POST', `/sessions/${cur.id}/messages`, { text, voice });
+// ---- 贴图片：粘贴、拖进来或从「＋」里选。发之前缩小到 1568 像素以内，文字看得清，也不浪费上下文 ----
+let shots = []; const SHOTS = 6;
+function thumb(src) { const b = el('button', 'shot'), i = el('img'); i.src = src; i.alt = $t('图片'); b.type = 'button'; b.title = $t('放大'); b.append(i); b.onclick = () => { const d = $('#bigshot'); d.firstChild.src = src; d.showModal(); }; return b; }
+$('#bigshot').onclick = e => e.currentTarget.close();
+function paintShots() {
+  const box = $('#shots'); box.hidden = !shots.length;
+  box.replaceChildren(...shots.map((u, i) => { const w = el('div', 'shotw'), x = el('button', 'x', '✕'); x.type = 'button'; x.title = $t('去掉这张'); x.setAttribute('aria-label', $t('去掉这张')); x.onclick = () => { shots.splice(i, 1); paintShots(); input.focus(); }; w.append(thumb(u), x); return w; })); paintSend();
 }
+const readShot = file => new Promise((ok, no) => {
+  const r = new FileReader(), i = new Image(), bad = () => no(new Error($t('这张图片读不出来，换一张试试')));
+  r.onerror = i.onerror = bad; r.onload = () => i.src = r.result;
+  i.onload = () => {
+    const k = Math.min(1, 1568 / Math.max(i.naturalWidth, i.naturalHeight)), c = el('canvas'); c.width = Math.max(1, Math.round(i.naturalWidth * k)); c.height = Math.max(1, Math.round(i.naturalHeight * k)); if (!i.naturalWidth) return bad();
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(i, 0, 0, c.width, c.height);
+    const png = c.toDataURL('image/png'); ok(png.length < 1_400_000 ? png : c.toDataURL('image/jpeg', .9));
+  };
+  r.readAsDataURL(file);
+});
+const addShots = guard(async files => {
+  const pics = [...files].filter(f => f.type.startsWith('image/')); if (!pics.length) return;
+  if (shots.length + pics.length > SHOTS) toast($t`一条消息最多 ${SHOTS} 张图片`);
+  for (const f of pics.slice(0, SHOTS - shots.length)) { const u = await readShot(f); if (shots.length < SHOTS && !shots.includes(u)) shots.push(u); } paintShots(); input.focus();
+});
+input.addEventListener('paste', e => { const f = [...e.clipboardData.files]; if (f.some(x => x.type.startsWith('image/')) && !e.clipboardData.getData('text/plain').trim()) { e.preventDefault(); addShots(f); } });      // 从表格、网页里复制的文字常带一张图，以文字为准
+{ const box = document.querySelector('.box'), has = e => [...e.dataTransfer?.items || []].some(x => x.kind === 'file' && x.type.startsWith('image/'));
+  box.addEventListener('dragover', e => { if (has(e)) { e.preventDefault(); box.classList.add('dropping'); } }); box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('dropping'); });
+  box.addEventListener('drop', e => { box.classList.remove('dropping'); if (has(e)) { e.preventDefault(); addShots(e.dataTransfer.files); } }); }
+$('#shotfile').onchange = e => { addShots(e.target.files); e.target.value = ''; };
+async function sendText(text, voice = false, images = []) {
+  if (!cur) openSession(await api('POST', '/sessions', { workspace: draftWs, assistant: $('#assistant').value, model: $('#model').value, ...draftSetup }));
+  await api('POST', `/sessions/${cur.id}/messages`, { text, voice, images });
+}
+let sending = false;
 const send = guard(async () => {
-  const text = input.value.trim(); if (!text) return; await sendText(text); input.value = sessionStorage.input = ''; grow(); paintSend();
+  const text = input.value.trim(), pics = [...shots]; if (!text && !pics.length || sending) return; sending = true;
+  try { await sendText(text, false, pics); } finally { sending = false; }
+  input.value = sessionStorage.input = ''; shots = shots.filter(x => !pics.includes(x)); paintShots(); grow();
 });
 input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } };
 $('#send').onclick = send; $('#stop').onclick = guard(() => api('POST', `/sessions/${cur.id}/stop`));

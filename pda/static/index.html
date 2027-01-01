@@ -26,6 +26,7 @@
     <section id="dash" aria-label="看板" hidden><div id="grid"></div></section>
     <div class="col"><div id="find" role="search" hidden><input id="findq" type="text" placeholder="在对话里查找" aria-label="在对话里查找" spellcheck="false"><span id="findn" role="status"></span><button class="ghost" id="findprev" aria-label="上一个" title="上一个（⇧ 回车）">↑</button><button class="ghost" id="findnext" aria-label="下一个" title="下一个（回车）">↓</button><button class="ghost" id="findclose" aria-label="关闭查找" title="关闭（Esc）">✕</button></div><section id="chat"><div id="log" aria-live="polite"></div></section>
   <footer><div id="vbar" role="status" hidden><span class="orb"></span><span id="vtext"></span><button id="vcut">打断</button><button id="vend">结束</button></div><div class="box"><div id="mention" role="listbox" aria-label="引用文件" hidden></div>
+    <div id="shots" hidden></div>
     <textarea id="input" rows="1" placeholder="说说要做什么，打 @ 引用文件，打 / 用技能" aria-label="输入消息" role="combobox" aria-controls="mention" aria-autocomplete="list" aria-expanded="false"></textarea>
     <div id="chips"></div>
     <div class="row"><button id="addbtn" class="ghost" popovertarget="addpop" aria-label="文件夹和工具" title="添加文件夹、选择工具">＋</button><select id="assistant" aria-label="助手"></select><button id="teambtn" type="button" class="ghost" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="5" r="2.5"/><circle cx="4.5" cy="14.5" r="2.3"/><circle cx="15.5" cy="14.5" r="2.3"/><path d="M10 7.5v3M4.5 12v-1.5h11V12"/></svg><i></i></button><select id="model" aria-label="模型"></select><span id="usage" role="img" hidden></span><span class="sp"></span>
@@ -59,7 +60,7 @@
       <div class="row"><span id="cfgmsg" class="msg"></span><span class="sp"></span><button id="cfgsave" class="pri">保存</button></div></section>
   </div>
 </dialog>
-<div id="addpop" popover></div><div id="teampop" popover role="dialog" aria-label="团队状态"></div><div id="menupop" popover></div>
+<div id="addpop" popover></div><div id="teampop" popover role="dialog" aria-label="团队状态"></div><div id="menupop" popover></div><dialog id="bigshot" aria-label="图片"><img alt=""></dialog><input id="shotfile" type="file" accept="image/*" multiple hidden>
 <dialog id="redo" class="small" aria-labelledby="redot"><h3 id="redot"></h3><p class="note" id="redon"></p><div class="row end wrap"><button id="redono">取消</button><button id="redogo"></button><button id="redoundo" class="pri">撤销改动，重新来</button></div></dialog>
 <dialog id="skilldlg" aria-labelledby="skillt"><header><div><h2 id="skillt"></h2><p class="note" id="skilln"></p></div><button class="ghost" id="skillx" aria-label="关闭">✕</button></header><p id="skillw"></p><div id="skillb" tabindex="0"></div><div class="row" id="skillf"></div></dialog>
 <dialog id="srcdlg" class="form"><form autocomplete="off"><h2 id="mdt"></h2>

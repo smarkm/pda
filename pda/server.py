@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import abilities, config, discover, files, lang, logs, net, org, panels, sources, tools
+from . import abilities, config, discover, files, images, lang, logs, net, org, panels, sources, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -171,7 +171,8 @@ class Enabled(BaseModel):
 
 
 class Message(BaseModel):
-    text: str
+    text: str = ""
+    images: list[str] = Field([], max_length=6)      # data:image/png 或 jpeg
     voice: bool = False
 
 
@@ -592,19 +593,30 @@ def create_app(token: str) -> FastAPI:
 
     @app.post("/api/sessions/{sid}/messages")
     async def send(sid: str, b: Message):
-        need(sid)
-        if not b.text.strip():
+        s = need(sid)
+        if not b.text.strip() and not b.images:
             raise HTTPException(400, "内容是空的")
         try:
-            e().say(sid, b.text, b.voice)
+            if b.images and (m := e().model(s["model"]) or e().model(e().cfg.default_model)) and await images.sees(m) is False:
+                raise RuntimeError(f"「{m.name}」看不了图片，换一个能看图的模型再发")
+            e().say(sid, b.text, b.voice, images.save(sid, b.images))
         except RuntimeError as x:
             raise HTTPException(409, str(x))
+        except ValueError as x:
+            raise HTTPException(400, str(x))
         return {"ok": True}
+
+    @app.get("/api/sessions/{sid}/images/{name}")
+    def image(sid: str, name: str):
+        p = images.find(sid, name)
+        if not p:
+            raise HTTPException(404, "图片不在了")
+        return FileResponse(p, media_type="image/" + p.suffix[1:], headers={"cache-control": "private, max-age=31536000, immutable"})
 
     @app.post("/api/sessions/{sid}/redo")
     async def redo(sid: str, b: Redo):
         need(sid)
-        if not b.text.strip():
+        if not b.text.strip() and not any(x["seq"] == b.seq and x.get("images") for x in e().store.events(sid)):
             raise HTTPException(400, "内容是空的")
         try:
             await e().redo(sid, b.seq, b.text)

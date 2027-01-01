@@ -1229,3 +1229,34 @@ def test_website_built():
         if name.endswith(".html"):
             assert "data-en" not in text and "<!--" not in text and text.count('rel="alternate"') == 3 and text.count('rel="canonical"') == 1
     X.fromstring((root / "docs/sitemap.xml").read_text("utf-8"))
+
+
+PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+
+def test_images(tmp_path):
+    from pda import images
+    async def go(e, sid):
+        pics = lambda req: [p["image_url"]["url"] for m in req["messages"] if isinstance(m["content"], list) for p in m["content"] if p["type"] == "image_url"]
+        names = images.save(sid, [PNG]); assert images.find(sid, names[0]) and not images.find(sid, "../x") and not images.find("../" + sid, names[0])
+        for bad in ("data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,aGk=", "https://a.com/x.png"):
+            with pytest.raises(ValueError): images.save(sid, [bad])
+        async def say(text, imgs=None):
+            e.send(sid, text, images=imgs); await e.runs[sid].task; return fake_llm.requests[-1]
+        assert pics(await say("", names)) == [PNG] and e.store.session(sid)["title"] == "图片"
+        u = next(x for x in e.store.events(sid) if x["type"] == "user"); assert u["images"] == names
+        assert pics(await say("接着说")) == [PNG]                       # 之后的消息还看得到
+        await e.redo(sid, u["seq"], "换个说法"); await e.runs[sid].task      # 改文字重来，图片还在，后面的历史没了
+        assert pics(fake_llm.requests[-1]) == [PNG] and len([m for m in fake_llm.requests[-1]["messages"] if m["role"] == "user"]) == 1
+        e.blind.add("openai/fake"); r = await say("再说一句"); assert not pics(r) and images.BLIND in json.dumps(r, ensure_ascii=False)
+        assert pics(await say("再试一张", names))                         # 新贴的还是会试
+        e.blind.clear()
+        for _ in range(images.KEEP): r = await say("又一张", names)
+        assert len(pics(r)) == images.KEEP and images.GONE in json.dumps(r, ensure_ascii=False)
+        assert e.store.usage(sid)["parts"]["history"] < 20_000            # 不把图片编码算成字数
+        e.store.q("UPDATE sessions SET model=? WHERE id=?", "local::fake-big", sid); await say("还在吗")      # 换成看不了图的：报一次错，之后不再带旧图
+        assert "看不了图片" in [x for x in e.store.events(sid) if x["type"] == "error"][-1]["text"]; r = await say("现在呢"); assert not pics(r) and e.store.events(sid)[-1]["type"] != "error"
+        show = lambda n: config.Model(id="x", name="x", model="ollama_chat/" + n, api_base=URL[:-3]); assert await images.sees(show("gemma:2b")) is False and await images.sees(show("vl")) is True
+        assert await images.sees(config.Model(id="x", name="x", model="openai/x", api_base=URL)) is None
+        await e.delete(sid); assert not images.folder(sid).exists()
+    run(go, tmp_path)
