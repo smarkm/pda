@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://pda.freecoop.net">Website</a> · <a href="CUSTOMIZE.en.md">Make it your own</a> · <a href="README.zh-CN.md">中文</a></p>
 
-![PDA running a software team: the chief waits while the coder and tester work](docs/img/team-en.webp)
+[![Watch the 3-minute film: PDA is open source, take it and change it](docs/film/readme-en.webp)](https://pda.freecoop.net/#film)
 
 PDA (Personal Digital Assistant) is an open-source shell for macOS and Linux. Connect a model, teach it how you work, and decide what it may touch. It is built on [Google ADK](https://github.com/google/adk-python) and Electron.
 
@@ -28,6 +28,8 @@ PDA (Personal Digital Assistant) is an open-source shell for macOS and Linux. Co
 | **Dashboard** | To-dos, feeds, markets, compute, or a script of your own, on one page. |
 | **Everyday work** | Reads Excel, Word and PDF, runs tasks on a schedule, has a built-in terminal. |
 | **Voice** | Dictate or talk. Speech is recognized on your computer, and you can interrupt by speaking. |
+
+![PDA running a software team: the chief waits while the coder and tester work](docs/img/team-en.webp)
 
 <table><tr>
 <td><img src="docs/img/chat-en.webp" alt="PDA shows a comparison table it wants to write and waits for approval"></td>

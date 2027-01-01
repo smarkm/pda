@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://pda.freecoop.net/zh/">官网</a> · <a href="CUSTOMIZE.md">改成你自己的</a> · <a href="MANUAL.md">说明书</a> · <a href="README.md">English</a></p>
 
-![PDA 的软件团队在干活：总管在等，编码和测试在忙](docs/img/team-zh.webp)
+[![看 3 分钟宣传片：PDA 开源了，拿去改](docs/film/readme-zh.webp)](https://pda.freecoop.net/zh/#film)
 
 PDA（Personal Digital Assistant，个人数字助手）是一个开源的桌面助手壳子，支持 macOS 和 Linux。接上模型，教它你的做法，定好它能碰什么。引擎是 [Google ADK](https://github.com/google/adk-python)，窗口是 Electron。
 
@@ -28,6 +28,8 @@ PDA（Personal Digital Assistant，个人数字助手）是一个开源的桌面
 | **看板** | 待办、订阅、行情、算力，或者你自己的脚本，放在一页上 |
 | **日常干活** | 直接读 Excel、Word、PDF，定时任务，内置终端 |
 | **语音** | 听写或直接聊，识别在本机完成，开口就能打断 |
+
+![PDA 的软件团队在干活：总管在等，编码和测试在忙](docs/img/team-zh.webp)
 
 <table><tr>
 <td><img src="docs/img/chat-zh.webp" alt="PDA 把要写的对比表给你看，等你点头"></td>
