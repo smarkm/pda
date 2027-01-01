@@ -159,7 +159,7 @@ If you do not want our face, replace it entirely. That is what we hope you will 
 While the desktop window is open it watches the code: interface edits refresh, Python edits restart the engine, and if new code will not load it keeps the old version and tells you what broke. The source comments and strings are in Chinese. When you are done, run:
 
 ```bash
-.venv/bin/pip install pytest && .venv/bin/python -m pytest tests
+.venv/bin/pip install -r tests/requirements.txt && .venv/bin/python -m pytest tests
 ```
 
 Take care with the sandbox and approval code. It is the last thing standing between the assistant and an accident.

@@ -159,7 +159,7 @@ teams:
 桌面窗口开着时会盯着代码：改界面自动刷新，改 Python 自动重启引擎；新代码跑不起来就继续用旧的，并告诉你哪里错了。改完跑一遍：
 
 ```bash
-.venv/bin/pip install pytest && .venv/bin/python -m pytest tests
+.venv/bin/pip install -r tests/requirements.txt && .venv/bin/python -m pytest tests
 ```
 
 改沙箱和确认那部分要小心，它们是防止助手闯祸的最后一道。

@@ -1199,3 +1199,28 @@ def test_customize_page(tmp_path):
         for d in ("tools/mine.py", "panels/mine.py", "orgs/launch.yaml", "skills/weekly-report/SKILL.md"): (config.HOME / d).unlink()
         (config.HOME / "skills/weekly-report").rmdir()
     run(go, tmp_path)
+
+
+def test_first_language(monkeypatch):
+    """全新安装跟随系统语言，已经在用的不动。"""
+    from pda import lang
+    monkeypatch.setattr(sys, "platform", "linux"); [monkeypatch.delenv(k, raising=False) for k in ("LC_ALL", "LC_MESSAGES")]
+    for v, want in (("en_US.UTF-8", "en"), ("zh_TW.UTF-8", "zh-CN"), ("de_DE.UTF-8", "en"), ("C.UTF-8", "zh-CN"), ("", "zh-CN")):
+        monkeypatch.setenv("LANG", v); assert lang.system() == want
+    monkeypatch.setattr(sys, "platform", "darwin"); import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: type("R", (), {"stdout": '(\n    "zh-Hans-MY",\n    "en-MY"\n)\n'})()); assert lang.system() == "zh-CN"
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: type("R", (), {"stdout": '(\n    "en-MY",\n    "zh-Hans"\n)\n'})()); assert lang.system() == "en"
+    old = lang.FILE.read_text() if lang.FILE.exists() else None
+    lang.FILE.write_text("zh-CN"); lang.first(); assert lang.current() == "zh-CN"
+    lang.FILE.unlink(); lang.first(); assert lang.current() == "en"; lang.FILE.write_text(old or "zh-CN")
+
+
+def test_website_built():
+    """docs/ 是用最新的模板生成的，两种语言互相指得到。"""
+    import importlib.util, xml.etree.ElementTree as X
+    root = Path(__file__).parents[1]; sp = importlib.util.spec_from_file_location("site_build", root / "site/build.py"); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    for name, text in m.build().items():
+        assert (root / "docs" / name).read_text("utf-8") == text, f"{name} 过期了，运行 python site/build.py"
+        if name.endswith(".html"):
+            assert "data-en" not in text and "<!--" not in text and text.count('rel="alternate"') == 3 and text.count('rel="canonical"') == 1
+    X.fromstring((root / "docs/sitemap.xml").read_text("utf-8"))

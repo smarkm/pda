@@ -166,6 +166,8 @@ def init_home():
     for d in (HOME, HOME / "skills", HOME / "tools", HOME / "panels"):
         d.mkdir(parents=True, exist_ok=True)
     if not CONFIG.exists():
+        from . import lang
+        lang.first()
         CONFIG.write_text((Path(__file__).parent / "default_config.yaml").read_text("utf-8"), "utf-8")
 
 

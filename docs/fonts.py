@@ -6,7 +6,7 @@ from fontTools import merge, subset
 from fontTools.ttLib import TTFont
 
 here, src = Path(__file__).parent, Path(sys.argv[1]) / "@fontsource/zcool-qingke-huangyou/files"
-page = re.sub(r"<style>.*?</style>|<!--.*?-->", "", (here / "index.html").read_text("utf-8"), flags=re.S)
+page = re.sub(r"<style>.*?</style>|<!--.*?-->", "", (here.parent / "site/template.html").read_text("utf-8"), flags=re.S)
 want = {ord(c) for c in page if "\u3000" <= c <= "\uffef"}
 parts = []
 for f in sorted(src.glob("*-400-normal.woff2")) + sorted(src.glob("*-normal-*.woff2")):

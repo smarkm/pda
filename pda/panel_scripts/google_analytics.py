@@ -21,7 +21,7 @@ def _token() -> tuple[str, str]:
     from google.auth.transport.requests import Request
     from google.oauth2 import service_account
     if not KEY.exists():
-        raise RuntimeError(f"还没有密钥文件。请把 Google 服务账号的 JSON 密钥存成 {KEY}，步骤见 README 的「Google Analytics」")
+        raise RuntimeError(f"还没有密钥文件。请把 Google 服务账号的 JSON 密钥存成 {KEY}，步骤见 MANUAL.md 的「Google Analytics」")
     try:
         c = service_account.Credentials.from_service_account_file(str(KEY), scopes=["https://www.googleapis.com/auth/analytics.readonly"])
     except (ValueError, KeyError):

@@ -1,7 +1,7 @@
 #!/bin/zsh -l
 # 打一个独立安装包：dist/PDA-<版本>-arm64.dmg。自带 Python 和所有依赖，对方不用装任何东西（只支持 Apple 芯片）。
 #   zsh make-dmg.command            没有开发者证书也能打，自己留着试用
-#   PDA_SIGN="名字 (TEAMID)" APPLE_KEYCHAIN_PROFILE=pda zsh make-dmg.command     正式签名并公证，见 README
+#   PDA_SIGN="名字 (TEAMID)" APPLE_KEYCHAIN_PROFILE=pda zsh make-dmg.command     正式签名并公证，见 MANUAL.md
 # 只生成文件，不安装，也不动你平时用的 PDA.app。
 set -e
 cd "$(dirname "$0")"

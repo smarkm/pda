@@ -1,6 +1,6 @@
 """界面语言。只管界面：给模型的提示词不变，模型照旧用你说的语言回答。
 加一种语言：在 static/lang/ 放 <代码>.json，键是代码里的中文原文，"_name" 是它在菜单里的名字。"""
-import json, re
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 from . import config
@@ -16,6 +16,24 @@ def options() -> list[dict]:
         except (OSError, ValueError, KeyError):
             pass
     return out
+
+
+def system() -> str:
+    """系统用什么语言：认得出来又不是中文，就用英文。"""
+    v = ""
+    if sys.platform == "darwin":      # 从访达打开时没有 LANG
+        try:
+            v = next(iter(re.findall(r"[A-Za-z]{2,3}[\w-]*", subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True, timeout=5).stdout)), "")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    v = v or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return "zh-CN" if v.lower().startswith("zh") or v.split(".")[0] in ("", "C", "POSIX") else "en"
+
+
+def first():
+    """全新安装时跟随系统语言；已经在用的不动。"""
+    if not FILE.exists():
+        FILE.write_text(system())
 
 
 def current() -> str:

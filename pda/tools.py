@@ -321,9 +321,9 @@ def sandbox_problem() -> str:
             try:
                 r = subprocess.run(["bwrap", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], capture_output=True, text=True, timeout=10)
                 if r.returncode:
-                    why = f"命令沙箱启动不了，所以没有执行。多半是系统限制了普通用户使用它，解决办法见 README 的「Linux」。{r.stderr.strip()[:200]}"
+                    why = f"命令沙箱启动不了，所以没有执行。多半是系统限制了普通用户使用它，解决办法见 MANUAL.md 的「Linux」。{r.stderr.strip()[:200]}"
             except (OSError, subprocess.SubprocessError) as e:
-                why = f"命令沙箱启动不了，所以没有执行。多半是系统限制了普通用户使用它，解决办法见 README 的「Linux」。{e}"
+                why = f"命令沙箱启动不了，所以没有执行。多半是系统限制了普通用户使用它，解决办法见 MANUAL.md 的「Linux」。{e}"
         _ready.update(at=time.time(), why=why)
     return _ready["why"]
 
