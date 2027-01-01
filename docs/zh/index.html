@@ -51,9 +51,10 @@ button,.btn{font:inherit;color:inherit;cursor:pointer}.btn{display:inline-flex;a
 .ask{border-radius:16px;background:var(--lilac);padding:13px 15px;display:grid;gap:10px}.ask div{display:flex;gap:8px}.ask pre{padding:9px 12px;border-radius:10px;background:var(--white);color:#14573f;font-size:14px;line-height:1.55}.ask .btn{min-height:44px;padding:0 20px;border-radius:22px}
 .chat table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}.chat td,.chat th{padding:4px 8px;text-align:right;border-bottom:1px solid #dcdde3}.chat td:first-child,.chat th:first-child{text-align:left}.chat .best{background:var(--lime);font-weight:700}
 .again{align-self:flex-start;border:0;background:none;text-decoration:underline;text-underline-offset:4px;padding:8px 0;margin-top:auto;min-height:44px}
+.love{display:inline-flex;align-items:center;gap:7px}.love svg{width:18px;fill:#ff5c8a;stroke:var(--ink);stroke-width:2;transition:scale .2s}.love:hover svg{scale:1.2}footer .love svg{stroke:none}
 @media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}.face{width:min(86%,360px);margin-bottom:-22px}.top{gap:16px}.top .hide{display:none}}
 </style>
-<div class="bar"><nav class="top w"><b>PDA</b><a class="hide" href="#film">宣传片</a><a class="hide" href="#make">定制</a><a class="hide" href="#model">隐私</a><a class="hide" href="#work">看效果</a><a href="#install">安装</a><a href="https://github.com/smarkm/pda">GitHub</a><a id="lang" href="../" hreflang="en" lang="en">English</a></nav></div>
+<div class="bar"><nav class="top w"><b>PDA</b><a class="hide" href="#film">宣传片</a><a class="hide" href="#make">定制</a><a class="hide" href="#model">隐私</a><a class="hide" href="#work">看效果</a><a href="#install">安装</a><a href="https://github.com/smarkm/pda">GitHub</a><a class="love hide" href="https://github.com/smarkm/pda?sponsor=1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C5 15.5 2 12.2 2 8.4A5.4 5.4 0 0 1 12 5.6 5.4 5.4 0 0 1 22 8.4C22 12.2 19 15.5 12 21z"/></svg><span>赞助</span></a><a id="lang" href="../" hreflang="en" lang="en">English</a></nav></div>
 <div class="w">
   <header class="hero">
     <div><h1>你的助手&#10;你来捏</h1>
@@ -165,8 +166,13 @@ footer{background:var(--ink);color:var(--white)}footer .w{display:flex;flex-wrap
   <p class="need">需要 macOS 或 Linux、Python 3.11 到 3.13 和 Node.js，Windows 还不支持。PDA 还很年轻，更新很勤，难免有毛边。</p></div>
 </div>
 <div class="peek" aria-hidden="true"><svg class="face" viewBox="230 236 580 330"><g class="look"><g class="eye p"><path class="stroke" d="M294 514V306H374A72 72 0 0 1 374 450H294"/></g></g><g class="look"><g class="eye a"><path class="stroke" d="M590 514L664 306L738 514"/></g></g></svg></div></section>
-<footer><div class="w"><span>PDA，个人数字助手</span><span>基于 Google ADK 和 Electron</span><a href="https://github.com/smarkm/pda">GitHub</a></div></footer>
+<footer><div class="w"><span>PDA，个人数字助手</span><span>基于 Google ADK 和 Electron</span><a href="https://github.com/smarkm/pda">GitHub</a><a class="love" href="https://github.com/smarkm/pda?sponsor=1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C5 15.5 2 12.2 2 8.4A5.4 5.4 0 0 1 12 5.6 5.4 5.4 0 0 1 22 8.4C22 12.2 19 15.5 12 21z"/></svg><span>赞助</span></a></div></footer>
 
+<style>
+#sponsor{position:fixed;z-index:6;width:254px;max-width:calc(100vw - 24px);display:grid;grid-template-columns:60px minmax(0,1fr);gap:10px;align-items:center;padding:8px;border-radius:12px;background:var(--white);box-shadow:0 0 0 2px var(--ink),4px 4px 0 var(--ink);font-size:13px;line-height:1.5;animation:in .18s}#sponsor[hidden]{display:none}#sponsor:focus{outline:0}
+#sponsor img{display:block;width:60px;height:auto}#sponsor a{font-weight:650;text-underline-offset:3px}
+</style>
+<div id="sponsor" role="dialog" aria-label="支持 PDA" tabindex="-1" hidden><img src="../img/reward.webp" width="335" height="336" alt="作者的微信赞赏码"><div><p>鼓励魔改，随便拿去用。有用的话，可以支持我们。</p><a href="https://github.com/smarkm/pda?sponsor=1">在 GitHub 支持我们</a></div></div>
 <script>
 {
   const REPO = 'https://github.com/smarkm/pda', BASE = '../';
@@ -209,6 +215,19 @@ footer{background:var(--ink);color:var(--white)}footer .w{display:flex;flex-wrap
   // ---- 宣传片：点了才下载 ----
   const vid = $('#vid'), watch = () => { $('#play').hidden = true; vid.controls = true; vid.play().catch(() => {}); vid.focus({ preventScroll: true }); };
   $('#play').onclick = watch; $('[data-play]').addEventListener('click', watch);
+
+  // ---- 赞助：中文页在按钮旁边弹出，网址带 #sponsor 也会打开；英文页直接去 GitHub ----
+  const gift = $('#sponsor');
+  if (gift) {
+    let from = null; const close = () => { gift.hidden = true; from?.setAttribute('aria-expanded', 'false'); from = null; };
+    const open = a => { from = a; a.setAttribute('aria-expanded', 'true'); gift.hidden = false; const r = a.getBoundingClientRect(), w = gift.offsetWidth, h = gift.offsetHeight, W = document.documentElement.clientWidth;
+      gift.style.left = Math.max(12, Math.min(r.left + r.width / 2 - w / 2, W - w - 17)) + 'px'; gift.style.top = (r.bottom + h + 12 < innerHeight ? r.bottom + 8 : r.top - h - 12) + 'px'; gift.focus({ preventScroll: true }); };
+    $$('.love').forEach(a => a.onclick = e => { e.preventDefault(); e.stopPropagation(); const again = from === a; close(); if (!again) open(a); });
+    addEventListener('click', e => { if (!gift.contains(e.target)) close(); }); addEventListener('resize', close);
+    addEventListener('keydown', e => { if (e.key === 'Escape' && from) { const a = from; close(); a.focus(); } });
+    addEventListener('scroll', () => { if (from?.closest('footer')) close(); }, { passive: true });
+    if (location.hash === '#sponsor') { const a = $$('.love').find(x => x.offsetWidth); addEventListener('load', () => { a.scrollIntoView({ behavior: 'instant', block: 'nearest' }); setTimeout(() => { if (!from) open(a); }, 200); }); }
+  }
 
   // ---- 截图 ----
   const SHOTS = [['chat', '对话', 'Chat', '它先读完三份报价，把要写的内容给你看，等你点头。', 'It read three quotes, shows what it is about to write, and waits for your OK.'],

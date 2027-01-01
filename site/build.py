@@ -36,6 +36,7 @@ def build() -> dict[str, str]:
     for lang, x in LANGS.items():
         other, y = next((k, v) for k, v in LANGS.items() if k != lang)
         t = re.sub(r'(<[^<>]*?) data-en="([^"]*)"([^<>]*>)([^<]*)', lambda m: m[1] + m[3] + (m[2] if lang == "en" else m[4]), src)
+        t = re.sub(r"<!--zh-->(.*?)<!--/zh-->\n?", r"\1" if lang == "zh-CN" else "", t, flags=re.S)      # 只给中文页的内容
         for k, v in {"head": head(lang, x), "lang": lang, "base": x["base"], "img": x["img"], "other-href": x["base"] + y["path"] or "./", "other-lang": other, "other-name": y["name"], "film-name": x["film"]}.items():
             t = t.replace(f"<!--{k}-->", v)
         out[x["path"] + "index.html"] = t
