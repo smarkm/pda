@@ -79,6 +79,11 @@
     const voiceRow = (zh, name) => { const xs = window.voice.voices(zh), t = el('button', 'ghost', $t('试听')); t.onclick = () => window.voice.preview(zh, s); return row(name, xs.length ? $t('更自然的声音可以在「系统设置 → 辅助功能 → 朗读内容 → 系统声音」里下载') : $t('没找到这种语言的声音'), choose(zh ? 'zh' : 'en', [['', $t('自动选')], ...xs.map(x => [x.name, x.name])], name), t); };
     box.replaceChildren(row($t('识别模型'), state, ...(v.ready ? [] : [get])), row($t('你说的语言'), $t('自动时中英文可以混着说；老是认错成别的语言，就固定一种'), choose('language', [['auto', $t('自动')], ['zh', $t('中文')], ['en', $t('英文')], ['yue', $t('粤语')], ['ja', $t('日语')], ['ko', $t('韩语')]], $t('你说的语言'))),
       row($t('停顿多久算说完'), $t('只影响语音聊天。说话常停下来想，就调长一点'), choose('pause', [[0.6, $t('0.6 秒')], [1, $t('1 秒')], [1.5, $t('1.5 秒')], [2.5, $t('2.5 秒')]], $t('停顿多久算说完'))), row($t('说话就能打断'), $t('他念的时候你一开口就停下来听。外放时老是自己打断自己，就戴耳机或者关掉'), choose('barge', [['on', $t('开')], ['off', $t('关')]], $t('说话就能打断'))), voiceRow(true, $t('中文声音')), voiceRow(false, $t('英文声音')), row($t('语速'), '', choose('rate', [[0.8, $t('慢')], [1, $t('正常')], [1.2, $t('快')], [1.5, $t('很快')]], $t('语速'))));
+    const hk = await desk?.hotkey?.(); if (hk) {
+      const names = { off: $t('关'), control: $t('连按两下 Control'), option: $t('连按两下 Option'), combo: '⌥⇧ ' + $t('空格') }; if (!/Mac/.test(navigator.platform)) names.combo = 'Alt+Shift+' + $t('空格');
+      const i = el('select', 'field'), put = h => { const r = row($t('随时唤起语音聊天'), h.error ? { bad: h.error } : $t('在别的应用里也管用，再按一次结束。要 PDA 开着'), i); old?.replaceWith(r); old = r; }; let old = null;
+      i.append(...hk.options.map(k => { const o = el('option', '', names[k]); o.value = k; return o; })); i.value = hk.value; i.setAttribute('aria-label', $t('随时唤起语音聊天')); i.onchange = guard(async () => put(await desk.hotkey(i.value))); put(hk); box.append(old);
+    }
     if (v.downloading) vtimer = setTimeout(() => { if (dlg.open && page === 'voice') drawVoice(); }, 1000);
   }
   window.speechSynthesis?.addEventListener?.('voiceschanged', () => { if (dlg.open && page === 'voice') drawVoice(); });

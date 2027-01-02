@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, globalShortcut, ipcMain, session, shell, systemPreferences } = require('electron');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), path = require('path'), readline = require('readline'), vm = require('vm');
 
@@ -25,6 +25,8 @@ const notices = require('./notify.js')({
   looking: id => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused() && hash() === id,
   open: id => { if (win?.isMinimized()) win.restore(); show(); app.focus({ steal: true }); if (id) win?.webContents.send('open-session', id); },
 });
+let voiceAsked = false;      // 界面还没准备好时按了快捷键，准备好再开
+const hotkey = require('./hotkey.js')({ globalShortcut, python: () => python, home, mac: MAC, note: (...a) => note(...a), fire: () => { if (uiReady && win) win.webContents.send('voice-key'); else { voiceAsked = true; show(); } } });
 let quitting = false, relaunch = false, log = '';
 
 // ---- 日志：~/.pda/logs/desktop.log，设置里可以看 ----
@@ -83,6 +85,7 @@ else {
       ok(process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone').catch(() => false));
     });
     try { app.dock?.setIcon(path.join(root, 'assets/logo/pda-icon-1024.png')); } catch (e) { console.error(e); }      // 换 logo 后，运行时就能看到新图标，不必重新生成 PDA.app
+    hotkey.start();
     if (packed) return start();
     watch();
     enqueue(async () => { if (await installDeps()) start(); });
@@ -176,7 +179,7 @@ function snapshot() {
   const add = f => { try { out.set(path.relative(root, f), crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex')); } catch {} };
   const walk = d => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name); if (x.isDirectory()) { if (x.name !== '__pycache__') walk(p); } else if (/\.(py|yaml|js|css|html)$/.test(x.name)) add(p); } };
   walk(path.join(root, 'pda'));
-  for (const f of ['requirements.txt', 'desktop/main.js', 'desktop/preload.js', 'desktop/terminal.js', 'desktop/notify.js']) add(path.join(root, f));
+  for (const f of ['requirements.txt', 'desktop/main.js', 'desktop/preload.js', 'desktop/terminal.js', 'desktop/notify.js', 'desktop/hotkey.js', 'desktop/hotkey.py']) add(path.join(root, f));
   return out;
 }
 function watch() {
@@ -197,7 +200,7 @@ async function changed() {
 
   // 先确认新代码能加载，再动正在用的旧版
   if (shellChanged) {
-    try { for (const f of ['main.js', 'preload.js', 'terminal.js', 'notify.js']) new vm.Script(`(function(){${fs.readFileSync(path.join(__dirname, f), 'utf8')}\n})`, { filename: f }); }
+    try { for (const f of ['main.js', 'preload.js', 'terminal.js', 'notify.js', 'hotkey.js']) new vm.Script(`(function(){${fs.readFileSync(path.join(__dirname, f), 'utf8')}\n})`, { filename: f }); }
     catch (e) { return trouble($t('新代码有错，没有重启'), e.stack.split('\n').slice(0, 5).join('\n')); }
     relaunch = true;
   }
@@ -244,8 +247,10 @@ ipcMain.handle('trash', async (e, paths) => {
   return failed;
 });
 ipcMain.handle('is-full', e => fromUI(e) && !!win?.isFullScreen());
-ipcMain.on('ui-ready', e => { if (fromUI(e)) { uiReady = true; handOver(); } });
+ipcMain.on('ui-ready', e => { if (fromUI(e)) { uiReady = true; handOver(); if (voiceAsked) { voiceAsked = false; win.webContents.send('voice-key'); } } });
 ipcMain.on('seen', (e, id) => { if (fromUI(e) && win?.isFocused()) notices.close(String(id)); });
+ipcMain.handle('hotkey', (e, v) => !fromUI(e) ? null : v === undefined ? hotkey.get() : hotkey.set(String(v)));
+ipcMain.handle('front', e => { if (!fromUI(e)) return; if (win?.isMinimized()) win.restore(); show(); app.focus({ steal: true }); });
 ipcMain.handle('notify-test', e => fromUI(e) ? notices.test() : '');
 ipcMain.on('badge', (e, n) => { if (fromUI(e) && process.platform === 'darwin') app.dock.setBadge(n > 0 ? String(Math.min(n | 0, 99)) : ''); });
 app.on('activate', show);
@@ -253,5 +258,5 @@ app.on('window-all-closed', () => app.quit());
 app.on('before-quit', e => {
   const n = quitting ? 0 : terms.busy();
   if (n && dialog.showMessageBoxSync(win, { type: 'question', message: $t`还有 ${n} 个终端在跑程序，要退出吗？`, buttons: [$t('退出'), $t('取消')], defaultId: 1, cancelId: 1 }) !== 0) return e.preventDefault();
-  quitting = true; engine?.stdin.end(); terms.closeAll();
+  quitting = true; engine?.stdin.end(); terms.closeAll(); hotkey.stop();
 });

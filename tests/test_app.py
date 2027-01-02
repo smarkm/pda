@@ -1271,3 +1271,20 @@ def test_find_sessions(tmp_path):
     assert ids("周报") == [a, b] and set(ids("")) == {a, b, c}                    # 标题的在前；工具结果和子对话不算
     r = s.find("weekly 初稿")[0]; assert r["id"] == b and r["text"] and r["word"] in ("weekly", "初稿")      # 词可以分散在不同消息里
     assert ids("别的 初稿") == [b] and ids("100%") == [b] and ids("10_%") == [] and ids("C:\\\\tmp") == [b] and ids("assistant") == [] and ids("没有的") == []
+
+
+def test_double_tap():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hotkey", Path(__file__).parent.parent / "desktop/hotkey.py"); hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
+    C, S = hk.FLAGS["control"], 0x20000
+    def hits(*steps):                     # (这样按着多少秒, 修饰键, 其间按了几次别的键)
+        d, t, n, out = hk.Double(C), 0, 0, 0
+        for secs, flags, keys in steps:
+            n += keys
+            for _ in range(round(secs / .02)): t += .02; out += d.feed(t, flags | 0x10000, n)      # 大写锁定开着也不影响
+        return out
+    tap, gap = (.1, C, 0), (.14, 0, 0)
+    assert hits(tap, gap, tap, gap) == 1 and hits(tap, gap) == 0 and hits(tap, gap, tap, gap, tap, gap) == 1 and hits(*[tap, gap] * 4) == 2
+    assert hits(tap, (.6, 0, 0), tap, gap) == 0 and hits((.5, C, 0), gap, tap, gap) == 0             # 隔太久、按住不放
+    assert hits((.1, C, 1), gap, (.1, C, 1), gap) == 0 and hits(tap, (.14, 0, 1), tap, gap) == 0      # Ctrl+C 两次；中间打了字
+    assert hits((.1, C | S, 0), gap, tap, gap) == 0

@@ -131,6 +131,8 @@
     if (!chat || document.querySelector('dialog[open]')) return; const typing = e.target.closest?.('input,textarea,select,[contenteditable],.xterm') && !(e.target === input && !input.value);
     if (e.code === 'Space' && !typing && !e.target.closest?.('button') && ['think', 'speak'].includes(chat.st)) { e.preventDefault(); cut(); } else if (e.key === 'Escape' && !typing) end();
   });
+  // 全局快捷键：没在聊就把 PDA 叫到前面开始聊，正在聊就结束。看板里按的开一个新对话，其余接着当前对话
+  desk?.onVoiceKey?.(guard(async () => { if (opening) return; if (!chat) { await desk.front(); window.unmaxTerm?.(); if (window.dash?.on()) window.pda.draft(); } await start(); }));
   addEventListener('pagehide', () => synth?.cancel());
   window.voice = { event, voices: zh => list().filter(v => zh ? /^zh|^cmn/i.test(v.lang) : /^en/i.test(v.lang)), moved: id => { if (chat && !chat.sending && id !== chat.sid) end(); }, away: () => { end(); if (mic) guard(stopDictate)(); },
     preview(zh, s) { cfg = { settings: s }; synth?.cancel(); speaker(() => {}).say(zh ? $t('你好，我是你的助手。今天是个好日子。') : 'Hello, I am your assistant.'); } };
