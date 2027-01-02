@@ -1260,3 +1260,14 @@ def test_images(tmp_path):
         assert await images.sees(config.Model(id="x", name="x", model="openai/x", api_base=URL)) is None
         await e.delete(sid); assert not images.folder(sid).exists()
     run(go, tmp_path)
+
+
+def test_find_sessions(tmp_path):
+    from pda.store import Store
+    s = Store(tmp_path / "t.db"); new = lambda t: s.new_session("/w", "a", "m", title=t)["id"]
+    a, b, c, kid = new("周报模板"), new("别的"), new("空的"), new("周报 子任务"); s.q("UPDATE sessions SET parent=? WHERE id=?", a, kid)
+    s.add_event(b, {"type": "user", "text": "帮我写 Weekly 周报，路径 C:\\\\tmp 完成 100%"}); s.add_event(b, {"type": "assistant", "text": "好的，下面是\n初稿"}); s.add_event(c, {"type": "tool", "name": "x", "text": "周报"})
+    ids = lambda q: [x["id"] for x in s.find(q)]
+    assert ids("周报") == [a, b] and set(ids("")) == {a, b, c}                    # 标题的在前；工具结果和子对话不算
+    r = s.find("weekly 初稿")[0]; assert r["id"] == b and r["text"] and r["word"] in ("weekly", "初稿")      # 词可以分散在不同消息里
+    assert ids("别的 初稿") == [b] and ids("100%") == [b] and ids("10_%") == [] and ids("C:\\\\tmp") == [b] and ids("assistant") == [] and ids("没有的") == []

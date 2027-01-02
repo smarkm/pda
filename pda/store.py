@@ -59,6 +59,33 @@ class Store:
         """folders 是额外挂载的文件夹 [{path, readonly}]；tools 是这个对话自己选的工具组，None 表示跟随助手。"""
         return [{**r, "folders": json.loads(r["folders"] or "[]"), "tools": json.loads(r["tools"] or "null")} for r in self.q("SELECT * FROM sessions " + where, *args)]
 
+    def find(self, q, most=50):
+        """搜对话：每个词都要在标题或聊天内容里出现过。标题全中的在前，其余按时间；内容里找到的带一小段原文。"""
+        words = list(dict.fromkeys(q.lower().split()))[:8]
+        all_ = self.q("SELECT s.id, s.title, s.workspace, s.updated, p.name AS project_name FROM sessions s LEFT JOIN projects p ON p.id=s.project WHERE s.parent IS NULL ORDER BY s.updated DESC")
+        if not words:
+            return all_[:most]
+        seen, at = {}, {}                                 # 对话 → 内容里出现过的词；对话 → 最近一条提到的消息
+        safe = lambda w: json.dumps(w, ensure_ascii=False)[1:-1].replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        like = " OR ".join("data LIKE ? ESCAPE '!'" for _ in words)
+        for r in self.q(f"SELECT session, data FROM events WHERE (data LIKE '{{\"type\": \"user\"%' OR data LIKE '{{\"type\": \"assistant\"%') AND ({like}) ORDER BY seq DESC", *(f"%{safe(w)}%" for w in words)):
+            text = json.loads(r["data"]).get("text") or ""
+            if hit := {w for w in words if w in text.lower()}:
+                seen.setdefault(r["session"], set()).update(hit)
+                if len(hit) > len(at.get(r["session"], ((), ""))[0]):
+                    at[r["session"]] = hit, text
+        top, rest = [], []
+        for s in all_:
+            title = (s["title"] or "").lower()
+            if all(w in title for w in words):
+                top.append(s)
+            elif all(w in title or w in seen.get(s["id"], ()) for w in words):
+                hit, text = at[s["id"]]
+                word = max(hit, key=len)
+                i = max(text.lower().find(word), 0)
+                rest.append({**s, "word": word, "text": ("…" if i > 24 else "") + " ".join(text[max(i - 24, 0):i + 120].replace("**", "").split())})
+        return (top + rest)[:most]
+
     # 项目和定时任务：JSON 字段在这里统一编解码
     JSON = {"projects": ("folders", "tools"), "schedules": ("days", "allow"), "panels": ("config", "data")}
 

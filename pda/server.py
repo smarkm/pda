@@ -373,6 +373,10 @@ def create_app(token: str) -> FastAPI:
     def sessions():
         return [{**s, "state": e().state(s["id"])} for s in e().store.sessions("WHERE parent IS NULL ORDER BY updated DESC LIMIT 200")]
 
+    @app.get("/api/find")
+    def find(q: str = ""):
+        return e().store.find(q[:200])
+
     @app.get("/api/sessions/{sid}")
     def one_session(sid: str):
         return {**need(sid), "state": e().state(sid)}
