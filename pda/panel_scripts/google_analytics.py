@@ -81,9 +81,10 @@ def sites() -> dict:
     if not good:
         raise RuntimeError(f"{bad[0]['name']}：{bad[0]['error']}")
     several = len({r["account"] for r in rows}) > 1
-    esc = lambda s: s.replace("|", "\\|").replace("<", "&lt;").replace("[", "\\[")
+    esc = lambda s: s.replace("|", "\\|").replace("<", "&lt;").replace("[", "\\[").replace("]", "\\]")
+    link = lambda r: f"[{esc(r['name'])}](https://analytics.google.com/analytics/web/#/p{r['id'].split('/')[-1]}/reports/intelligenthome)"      # 点了用默认浏览器打开它的报告
     table = ["| 网站 | 实时 | 今天 | 7 天 | 30 天 |", "|---|--:|--:|--:|--:|"]
-    table += [f"| {esc(r['name'])}{'（' + esc(r['account']) + '）' if several else ''} | {r['live'] or '–'} | {r['today']:,} | {r['d7']:,} | {r['d30']:,} |" for r in good]
+    table += [f"| {link(r)}{'（' + esc(r['account']) + '）' if several else ''} | {r['live'] or '–'} | {r['today']:,} | {r['d7']:,} | {r['d30']:,} |" for r in good]
     total = lambda k: sum(r[k] for r in good)
     return {"metrics": [{"label": "实时在线", "value": total("live"), "unit": "人"}, {"label": "今天", "value": total("today"), "unit": "次"}, {"label": "最近 7 天", "value": total("d7"), "unit": "次"}, {"label": "最近 30 天", "value": total("d30"), "unit": "次"}],
             "markdown": "\n".join(table), **({"warning": "有的网站没取到。" + "；".join(f"{r['name']}：{r['error']}" for r in bad)} if bad else {})}

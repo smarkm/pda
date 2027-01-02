@@ -544,7 +544,7 @@ def test_google_analytics(monkeypatch):
     real = httpx.Client
     monkeypatch.setitem(g, "_token", lambda: ("T", "a@b.c")); monkeypatch.setattr(httpx, "Client", lambda **k: real(transport=httpx.MockTransport(serve), **k))
     r = f(); assert [m["value"] for m in r["metrics"]] == [7, 12, 1234, 5678] and "坏的：没有权限" in r["warning"]
-    rows = r["markdown"].split("\n"); assert rows[2] == "| 小店\\|官网（A） | 7 | 12 | 1,234 | 5,678 |" and "空站" in rows[3] and "| – | 0 | 0 | 0 |" in rows[3]
+    rows = r["markdown"].split("\n"); assert rows[2] == "| [小店\\|官网](https://analytics.google.com/analytics/web/#/p1/reports/intelligenthome)（A） | 7 | 12 | 1,234 | 5,678 |" and "空站" in rows[3] and "| – | 0 | 0 | 0 |" in rows[3]
 
 
 def test_scratch(tmp_path):
