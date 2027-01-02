@@ -1,5 +1,5 @@
 """把 ADK 跑起来：选模型、装工具、执行前确认、推送进度。"""
-import asyncio, json, logging, re, time, uuid
+import asyncio, json, logging, re, tempfile, time, uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -15,12 +15,12 @@ from google.adk.models.lite_llm import LiteLlm
 from google.adk.runners import Runner
 from google.adk.sessions import DatabaseSessionService
 from google.adk.skills import list_skills_in_dir, load_skill_from_dir
-from google.adk.tools.mcp_tool import McpToolset, StdioConnectionParams, StreamableHTTPConnectionParams
+from google.adk.tools.mcp_tool import McpToolset, SseConnectionParams, StdioConnectionParams, StreamableHTTPConnectionParams
 from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from mcp import StdioServerParameters
 
-from . import abilities, config, discover, hub, images, net, org, panels, place, safe, schedule, sources, tools, voice
+from . import abilities, config, discover, hub, images, mcps, net, org, panels, place, safe, schedule, sources, tools, voice
 from .store import Store
 
 log = logging.getLogger("pda")
@@ -266,6 +266,38 @@ class Engine:
         self.store.put("disabled", sorted(self.disabled() - {id} if on else self.disabled() | {id}))
 
     # ---- 工具 ----
+    @staticmethod
+    def mcp_open(name, spec, wait=30, log=None):
+        if spec.url:
+            params = (SseConnectionParams if spec.sse else StreamableHTTPConnectionParams)(url=spec.url, headers=spec.headers or None, timeout=20)
+        else:
+            params = StdioConnectionParams(server_params=StdioServerParameters(command=spec.command, args=spec.args, env=spec.env or None), timeout=wait)
+        return McpToolset(connection_params=params, tool_name_prefix=name, **({"errlog": log} if log else {}))
+
+    async def mcp_try(self, name, spec) -> list[dict]:
+        """连一下看有哪些工具，不留着。第一次用 npx、uvx 要下载，多等一会儿。"""
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+            ts = self.mcp_open(name, spec, 150, log)
+            try:
+                out = []
+                for t in await asyncio.wait_for(ts.get_tools(), 160):
+                    r = t.raw_mcp_tool
+                    out.append({"name": r.name, "what": " ".join((r.description or "").split())[:200], "readonly": bool(r.annotations and r.annotations.read_only_hint), "tokens": tokens(r.name + (r.description or "") + json.dumps(r.input_schema, ensure_ascii=False)),
+                                "mode": self.cfg.permission(f"{name}_{r.name}")})
+                return out
+            except BaseException as x:
+                if isinstance(x, asyncio.CancelledError):
+                    raise
+                log.seek(0)
+                raise RuntimeError(await mcps.probe(spec) or mcps.why(x, spec, log.read()[-4000:])) from None
+            finally:
+                await ts.close()
+
+    async def mcp_drop(self, name):
+        async with self.mcp_lock:
+            if old := self.toolsets.pop(name, None):
+                await old[1].close()
+
     async def mcp_toolset(self, name):
         """连不上时抛错，由调用方跳过，不影响其他工具。"""
         async with self.mcp_lock:
@@ -278,11 +310,7 @@ class Engine:
             if cached:
                 ts = cached[1]
             else:
-                if spec.url:
-                    params = StreamableHTTPConnectionParams(url=spec.url, headers=spec.headers or None, timeout=20)
-                else:
-                    params = StdioConnectionParams(server_params=StdioServerParameters(command=spec.command, args=spec.args, env=spec.env or None), timeout=30)
-                ts = McpToolset(connection_params=params, tool_name_prefix=name)
+                ts = self.mcp_open(name, spec)
             try:
                 await asyncio.wait_for(ts.get_tools(), 40)
             except BaseException:

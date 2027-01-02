@@ -60,5 +60,5 @@
   $('#mddel').onclick = guard(async () => { try { if (!await drop(old.id, old.name)) return; } catch (e) { say(e.message, true); return; } dlg.close(); await again(); });
   $('#mdprobe').onclick = probe; $('#mdno').onclick = () => dlg.close(); dlg.addEventListener('close', () => { f.key.value = ''; seq++; });
   f.base.oninput = f.key.oninput = hints; f.model.oninput = () => { fit(); hints(); }; f.key.onchange = () => { if (f.key.value && !found.length) probe(); };
-  window.models = { open, drop };
+  window.models = { open, drop, near };
 })();

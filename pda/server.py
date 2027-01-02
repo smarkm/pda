@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import abilities, config, discover, files, images, lang, logs, net, org, panels, sources, tools
+from . import abilities, config, discover, files, images, lang, mcps, logs, net, org, panels, sources, tools
 from .engine import Engine, build_model, friendly
 
 TOOL_NAMES = {"files": "读写文件", "shell": "执行命令", "web": "查资料", "skills": "技能", "custom": "自己写的工具"}
@@ -47,6 +47,24 @@ class DialogSize(BaseModel):
 
 class Lang(BaseModel):
     id: str = Field(max_length=10)
+
+
+class McpVar(BaseModel):
+    name: str = Field("", max_length=200)
+    value: str = Field("", max_length=8000)
+    secret: bool = False                          # 值存钥匙串，配置里只留引用
+
+
+class McpForm(BaseModel):
+    name: str = Field("", max_length=60)
+    kind: Literal["command", "url", "desktop"] = "command"
+    command: str = Field("", max_length=4000)
+    url: str = Field("", max_length=2000)
+    sse: bool = False
+    vars: list[McpVar] = Field([], max_length=40)      # 环境变量，或请求头
+    assistants: list[str] = []
+    modes: dict[str, Literal["auto", "ask", "deny"]] = {}      # 工具（不带服务名）→ 直接执行还是先问
+    old: str = ""                                 # 检测时：正在改的是哪一个
 
 
 class Source(BaseModel):
@@ -1059,6 +1077,88 @@ def create_app(token: str) -> FastAPI:
             await asyncio.wait_for(ask(), 120)
         except Exception as x:
             raise HTTPException(400, friendly(x))
+        return {"ok": True}
+
+    # ---- 在界面里添加、修改、删除 MCP 服务 ----
+    def mcp_form(b: McpForm, name: str, old):
+        try:
+            if not old:
+                mcps.check_name(e().cfg, name)
+            return mcps.build(b, name, old)
+        except ValueError as x:
+            raise HTTPException(400, config.problems(x))
+
+    def mcp_write(name, spec, secrets, b=None):
+        before = set(all_keys())
+        try:
+            text = mcps.apply(config.CONFIG.read_text("utf-8"), name, spec and spec.model_dump(exclude_defaults=True), b.assistants if b else (), {f"{name}_{k}": v for k, v in b.modes.items()} if b else None)
+        except ValueError as x:
+            raise HTTPException(400, config.problems(x))
+        for k, v in secrets.items():
+            keep_key(k, v)
+        try:
+            e().cfg, e().cfg_error = config.save(text), ""
+        except Exception as x:
+            raise HTTPException(400, config.problems(x))
+        e().apply_proxy()
+        for k in before - set(all_keys()):
+            if k.startswith(f"mcp-{name}-"):
+                try:
+                    config.set_key(k, "")
+                except Exception:
+                    pass
+
+    def mcp_old(name):
+        healthy()
+        if name not in e().cfg.mcp:
+            raise HTTPException(404, "没有这个服务")
+        return e().cfg.mcp[name]
+
+    @app.get("/api/mcp-desktop")
+    def mcp_desktop():
+        return mcps.desktop_names(e().cfg)
+
+    @app.post("/api/mcp-try")
+    async def mcp_try(b: McpForm):
+        name = b.old or b.name.strip()
+        spec, secrets = mcp_form(b, name, mcp_old(b.old) if b.old else None)
+        try:
+            real = config.resolve_mcp(name, spec, secrets)
+            net.apply_proxy([real.url, *(x.api_base for x in e().cfg.models), *(s.url for s in e().cfg.mcp.values())])
+            return {"tools": await e().mcp_try(name, real)}
+        except Exception as x:
+            msg = str(x)
+            for k in config.KEYREF.findall(spec.model_dump_json()):      # 有的程序出错时会把密钥打印出来
+                if v := secrets.get(k) or config.get_key(k):
+                    msg = msg.replace(v, "•••")
+            raise HTTPException(400, msg)
+        finally:
+            e().apply_proxy()
+
+    @app.get("/api/mcp/{name}")
+    def mcp_get(name: str):
+        mcp_old(name)
+        return mcps.show(e().cfg, name)
+
+    @app.post("/api/mcp")
+    def mcp_add(b: McpForm):
+        healthy()
+        name = b.name.strip()
+        spec, secrets = mcp_form(b, name, None)
+        mcp_write(name, spec, secrets, b)
+        return {"name": name}
+
+    @app.put("/api/mcp/{name}")
+    def mcp_edit(name: str, b: McpForm):
+        spec, secrets = mcp_form(b, name, mcp_old(name))
+        mcp_write(name, spec, secrets, b)
+        return {"ok": True}
+
+    @app.delete("/api/mcp/{name}")
+    async def mcp_remove(name: str):
+        mcp_old(name)
+        mcp_write(name, None, {})
+        await e().mcp_drop(name)
         return {"ok": True}
 
     @app.post("/api/mcp/{name}/test")

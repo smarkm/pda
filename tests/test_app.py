@@ -1288,3 +1288,40 @@ def test_double_tap():
     assert hits(tap, (.6, 0, 0), tap, gap) == 0 and hits((.5, C, 0), gap, tap, gap) == 0             # 隔太久、按住不放
     assert hits((.1, C, 1), gap, (.1, C, 1), gap) == 0 and hits(tap, (.14, 0, 1), tap, gap) == 0      # Ctrl+C 两次；中间打了字
     assert hits((.1, C | S, 0), gap, tap, gap) == 0
+
+
+def test_mcp_edit():
+    from pda import mcps
+    base = (Path(config.__file__).parent / "default_config.yaml").read_text("utf-8"); use = lambda t, i: config.parse(t).get_assistant(i).tools
+    a = mcps.apply(base, "notes", {"command": "npx", "args": ["-y", "a b"], "env": {"K": "{key:mcp-notes-K}", "多行": "x: #1"}}, ["general"], {"notes_get": "auto", "notes_set": "ask"}); c = config.parse(a)
+    assert c.mcp["notes"].args == ["-y", "a b"] and c.mcp["notes"].env["多行"] == "x: #1" and "mcp:notes" in use(a, "general") and "mcp:notes" not in use(a, "code")
+    assert c.permission("notes_get") == "auto" and c.permission("notes_set") == "ask" and "notes_set" not in a and "mcp-notes-K" in config.key_names(c)
+    b = mcps.apply(a, "web2", {"url": "https://a.com/mcp", "sse": True}, ["code", "general"]); assert config.parse(b).mcp["web2"].sse and list(config.parse(b).mcp) == ["notes", "web2"]
+    b = mcps.apply(b, "notes", {"url": "http://x/mcp"}, ["code"], {"notes_get": "ask"}); c = config.parse(b); assert c.mcp["notes"].url and not c.mcp["notes"].command and use(b, "code")[-1] == "mcp:notes" and "mcp:notes" not in use(b, "general") and c.permission("notes_get") == "ask"
+    z = mcps.apply(mcps.apply(b, "notes", None), "web2", None); assert config.parse(z) == config.parse(base) and all(l in z for l in base.splitlines() if l.strip().startswith("#"))      # 全删掉后和原来一样，注释都在
+    plain = yaml.safe_dump({**yaml.safe_load(base), "mcp": None}, allow_unicode=True, sort_keys=False).replace("mcp: null", "mcp:"); plain = plain.replace("mcp:\n", "")      # 没有 mcp 这一项，tools 一行一个
+    y = mcps.apply(plain, "n", {"url": "http://x/mcp"}, ["writer"], {"n_a": "auto"}); assert use(y, "writer")[-1] == "mcp:n" and config.parse(mcps.apply(y, "n", None)) == config.parse(plain)
+    with pytest.raises(ValueError): mcps.apply(base.replace("mcp: {}", "mcp: {a: {url: 'http://x'}}"), "b", {"url": "http://x"})
+    cfg = config.parse(b)
+    for bad in ("read", "web_x", "1a", "notes", "notes_2", "名字", "a b"):
+        with pytest.raises(ValueError): mcps.check_name(cfg, bad)
+
+
+def test_mcp_form(tmp_path, monkeypatch):
+    from pda import mcps
+    from pda.server import McpForm
+    keys = {}; monkeypatch.setattr(config, "get_key", lambda n, strict=False: keys.get(n))
+    py, srv = sys.executable, str(Path(__file__).parent / "mcp_server.py")
+    async def go(e, sid):
+        spec, sec = mcps.build(McpForm(command=f"{py} '{srv}'", vars=[{"name": "API_KEY", "value": "abc", "secret": True}, {"name": "MODE", "value": "x"}]), "demo", None)
+        assert spec.env == {"API_KEY": "{key:mcp-demo-API_KEY}", "MODE": "x"} and sec == {"mcp-demo-API_KEY": "abc"}
+        with pytest.raises(RuntimeError, match="还没填密钥"): config.resolve_mcp("demo", spec)
+        real = config.resolve_mcp("demo", spec, sec); assert real.env["API_KEY"] == "abc" and spec.env["API_KEY"] != "abc"
+        got = await e.mcp_try("demo", real); assert [t["name"] for t in got] == ["get_guide", "start_generation"] and got[0]["mode"] == "ask" and got[0]["tokens"] > 5 and not e.toolsets
+        for cmd, why in (("npx-no-such", "没找到命令"), (f"{py} -c 'import sys; sys.exit(\"缺少参数\")'", "缺少参数")):
+            with pytest.raises(RuntimeError, match=why): await e.mcp_try("demo", mcps.build(McpForm(command=cmd), "demo", None)[0])
+        keys.update(sec); e.cfg.mcp["demo"] = spec; v = mcps.show(e.cfg, "demo")["vars"]; assert v[0] == {"name": "API_KEY", "value": "", "secret": True, "saved": True} and v[1]["value"] == "x"
+        again = lambda **k: mcps.build(McpForm(kind="url", vars=[{"name": "Auth", "secret": True}], **k), "u", config.Mcp(url="https://a.com/mcp", headers={"Auth": "{key:mcp-u-Auth}"}))
+        assert again(url="https://a.com/v2")[0].headers["Auth"] == "{key:mcp-u-Auth}"
+        with pytest.raises(ValueError, match="地址改了"): again(url="https://b.com/mcp")
+    run(go, tmp_path)

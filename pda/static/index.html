@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDA</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
-<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="quick.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="models.js" defer></script><script src="orgs.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
+<script src="marked.umd.js" defer></script><script src="purify.min.js" defer></script><script src="xterm.js" defer></script><script src="addon-fit.js" defer></script><script src="lang.js" defer></script><script src="i18n.js" defer></script><script src="app.js" defer></script><script src="find.js" defer></script><script src="quick.js" defer></script><script src="drag.js" defer></script><script src="hub.js" defer></script><script src="settings.js" defer></script><script src="models.js" defer></script><script src="mcp.js" defer></script><script src="orgs.js" defer></script><script src="voice.js" defer></script><script src="sidebar.js" defer></script><script src="schedules.js" defer></script><script src="dash.js" defer></script><script src="files.js" defer></script><script src="mention.js" defer></script><script src="terminal.js" defer></script></head>
 <body>
 <nav id="side">
   <div class="drag"><button id="home2" class="ghost" aria-label="看板" title="看板"></button></div>
@@ -73,6 +73,20 @@
   <div class="two"><label>用哪个模型<input id="mdmodel" class="field" list="mdlist" maxlength="200" spellcheck="false" placeholder="检测后可以直接选"><datalist id="mdlist"></datalist></label><label>上下文长度<input id="mdctx" class="field" type="number" min="4096" step="1"></label></div>
   <p class="note" id="mdnote"></p><label class="chk"><input type="checkbox" id="mduse"> 新对话默认用它</label>
   <div class="row end"><button type="button" id="mddel" class="ghost bad">删除</button><span class="sp"></span><button type="button" id="mdno">取消</button><button class="pri" id="mdok">保存</button></div></form></dialog>
+<dialog id="mcpdlg" class="form"><form autocomplete="off"><h2 id="mct"></h2>
+  <div class="chips" id="mckinds" role="group" aria-label="怎么连"></div>
+  <div id="mcpaste"><label>粘贴服务商给的 JSON，自动填好下面的内容<textarea id="mcjson" class="field" rows="3" maxlength="40000" spellcheck="false" placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["-y", "…"]}}}'></textarea></label><div class="chips" id="mcmany"></div></div>
+  <div class="chips" id="mcdesk"></div>
+  <label id="mcnamel">名字（英文）<input id="mcname" class="field" maxlength="31" spellcheck="false"></label>
+  <label id="mccmdl">启动命令<input id="mccmd" class="field" maxlength="4000" spellcheck="false" placeholder="npx -y some-mcp-server"></label>
+  <label id="mcurll">地址<input id="mcurl" class="field" maxlength="2000" spellcheck="false" placeholder="https://example.com/mcp"></label>
+  <label class="chk" id="mcssel"><input type="checkbox" id="mcsse"> 老式的 SSE 接口（地址多半以 /sse 结尾）</label>
+  <div class="lab" id="mcvarsl"><span id="mcvart"></span><div id="mcvars"></div><button type="button" class="ghost" id="mcmore"></button></div>
+  <p class="msg bad" id="mcwarn" hidden></p>
+  <div class="line"><button type="button" id="mctry">检查</button><span id="mcmsg" class="msg" role="status"></span></div>
+  <div id="mctools" hidden><p class="note">勾上的直接执行，其余每次先问你。只勾信得过、只看不改的。</p><div id="mctl"></div></div>
+  <div class="lab">哪些助手一直带着它<div class="checks" id="mcwho"></div><p class="note">不勾也能用：聊天时打 / 点名。工具说明每次都要发给模型，本地模型少带几个更快。</p></div>
+  <div class="row end"><button type="button" id="mcdel" class="ghost bad">删除</button><span class="sp"></span><button type="button" id="mcno">取消</button><button class="pri" id="mcok">保存</button></div></form></dialog>
 <dialog id="nodedlg" class="form"><form autocomplete="off"><h2 id="ndt"></h2>
   <label id="ndnamel">名字<input id="ndname" class="field" maxlength="40"></label>
   <label><span id="nddutyl"></span><textarea id="ndduty" class="field" rows="4" maxlength="4000"></textarea></label>

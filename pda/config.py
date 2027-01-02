@@ -1,5 +1,5 @@
 """配置、密钥和数据目录。"""
-import fnmatch, json, os
+import fnmatch, json, os, re
 from pathlib import Path
 from urllib.parse import urlparse
 from typing import Any, Literal, Optional
@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 HOME = Path(os.environ.get("PDA_HOME", Path.home() / ".pda")).expanduser()
 REPO = Path(__file__).resolve().parents[1]
 CONFIG = HOME / "config.yaml"
+KEYREF = re.compile(r"\{key:([\w-]+)\}")             # 配置里引用钥匙串：{key:名字}
+DESKTOP = Path.home() / "Library/Application Support/Claude/claude_desktop_config.json"
 TOOL_GROUPS = {"files", "shell", "web", "skills", "custom"}
 
 
@@ -65,6 +67,7 @@ class Mcp(Strict):
     args: list[str] = []
     env: dict[str, str] = {}
     url: Optional[str] = None
+    sse: bool = False                 # 老式的 SSE 接口
     headers: dict[str, str] = {}
 
     @model_validator(mode="after")
@@ -233,13 +236,30 @@ def key_names(cfg: Config) -> list[str]:
     names = {m.key for m in cfg.models if m.key}
     if cfg.search.provider in ("tavily", "brave"):
         names.add(cfg.search.provider)
+    for s in cfg.mcp.values():
+        names.update(KEYREF.findall(s.model_dump_json()))
     return sorted(names)
 
 
-def resolve_mcp(name: str, spec: Mcp) -> Mcp:
+def site(url: str) -> tuple:
+    u = urlparse(url)
+    return u.scheme, u.hostname, u.port
+
+
+def resolve_mcp(name: str, spec: Mcp, extra: Optional[dict] = None) -> Mcp:
+    """换成真正能用的：填上钥匙串里的密钥，或者读 Claude 桌面版的配置。extra：还没存的密钥。"""
+    def fill(s):
+        def one(m):
+            v = (extra or {}).get(m[1]) or get_key(m[1])
+            if not v:
+                raise RuntimeError(f"还没填密钥 {m[1]}，到「设置 → 密钥」里填")
+            return v
+        return KEYREF.sub(one, s)
     if not spec.import_from:
-        return spec
-    path = Path.home() / "Library/Application Support/Claude/claude_desktop_config.json"
+        home = lambda s: str(Path(s).expanduser()) if s.startswith("~/") else s
+        return spec.model_copy(update={"command": spec.command and home(spec.command), "args": [fill(home(a)) for a in spec.args], "env": {k: fill(v) for k, v in spec.env.items()},
+                                       "url": spec.url and fill(spec.url), "headers": {k: fill(v) for k, v in spec.headers.items()}})
+    path = DESKTOP
     try:
         servers = json.loads(path.read_text("utf-8")).get("mcpServers", {})
     except FileNotFoundError:

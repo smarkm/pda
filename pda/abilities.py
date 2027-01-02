@@ -3,7 +3,7 @@ import inspect, sys
 
 from google.adk.skills import list_skills_in_dir
 
-from . import config, tools
+from . import config, logs, tools
 
 # id 用来记开关。(工具组, 名称, 工具名, 说明)
 BASIC = [
@@ -71,12 +71,12 @@ def listing(c: config.Config, off=()) -> dict:
     mcp = []
     for n in c.mcp:
         rules = {v for k, v in c.permissions.items() if k.startswith(n + "_")} | {c.permission(n + "_\0")}
-        mcp.append({**row("mcp:" + n, "mcp:" + n, n, [n], "外接的工具服务"), "mode": rules.pop() if len(rules) == 1 else "mixed"})
+        mcp.append({**row("mcp:" + n, "mcp:" + n, n, [n], "用 Claude 桌面版里的启动方式" if c.mcp[n].import_from else c.mcp[n].url.split("?")[0] if c.mcp[n].url else logs.clean(" ".join([c.mcp[n].command, *c.mcp[n].args]))[:120]), "mode": rules.pop() if len(rules) == 1 else "mixed"})
     fns, errors = tools.custom_tools()
     custom = [row("tool:" + f.__name__, "custom", f.__name__, [f.__name__], (inspect.getdoc(f) or "没有说明").split("\n")[0]) for f in fns]
     return {"groups": [
         {"id": "basic", "name": "基础", "items": basic},
         {"id": "skills", "name": "技能", "items": skills, "folder": str(config.HOME / "skills"), "empty": "还没有技能。从下面的仓库里装，或者自己写：每个技能是一个文件夹，里面放 SKILL.md", "error": "格式不对、没加载：" + "、".join(bad) if bad else ""},
-        {"id": "mcp", "name": "工具服务", "items": mcp, "empty": "还没有。在配置文件的 mcp 里添加"},
+        {"id": "mcp", "name": "工具服务", "items": mcp, "empty": "还没有。点「添加工具服务」，把服务商给的 JSON 粘贴进来就行"},
         {"id": "custom", "name": "自己写的", "items": custom, "folder": str(config.HOME / "tools"), "empty": "还没有。把 Python 文件放进去，里面的函数就是工具", "error": "没加载成功：" + "；".join(errors) if errors else ""},
     ], "app": [{"name": n, "what": w, "where": k} for n, w, k in APP]}

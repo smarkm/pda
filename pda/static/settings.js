@@ -22,6 +22,7 @@
     const r = el('div', 'ab' + (a.on && !a.broken ? '' : ' dim')), ic = el('span', 'ic'), t = el('div', 'at'), msg = el('span', 'note', a.broken || a.what), sw = el('button', 'sw');
     ic.innerHTML = svg(ICONS[a.id] || ICONS[g.id]); msg.title = msg.textContent; t.append(el('b', '', a.name), msg); r.append(ic, t);
     if (g.id === 'mcp' || a.id === 'web_search' && !a.broken) { const b = el('button', 'ghost', $t('检查')); b.onclick = async () => { b.disabled = true; msg.className = 'note'; msg.textContent = $t('检查中…'); try { msg.textContent = g.id === 'mcp' ? $t`已连接，${(await api('POST', `/mcp/${encodeURIComponent(a.name)}/test`)).tools.length} 个工具` : (await api('POST', '/search/test')).text; } catch (e) { msg.className = 'note bad'; msg.textContent = e.message; } msg.title = msg.textContent; b.disabled = false; }; r.append(b); }
+    if (g.id === 'mcp') { const b = el('button', 'ghost', $t('修改')); b.onclick = guard(() => window.mcp.open(a.name, loadAbility)); r.append(b); }
     const tags = el('div', 'tags'); if (a.who.length) tags.append(el('span', 'note', $t('仅 ') + a.who.join($t('、')))); if (!a.broken && a.on && MODES[a.mode]) tags.append(el('span', 'tag m-' + a.mode, MODES[a.mode])); r.append(tags);
     sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', a.name); sw.setAttribute('aria-checked', String(a.on && !a.broken)); sw.disabled = !!a.broken; if (a.broken) sw.title = a.broken;
     sw.onclick = guard(async () => { await api('PUT', '/abilities', { id: a.id, on: !a.on }); a.on = !a.on; drawAbility(); toast(a.on ? $t`已打开「${a.name}」，下一条消息起生效` : $t`已关掉「${a.name}」，所有对话的下一条消息起生效`); [...$('#abil').querySelectorAll('.sw')].find(x => x.getAttribute('aria-label') === a.name)?.focus(); });
@@ -35,6 +36,7 @@
     $('#abq').placeholder = tab === 'skills' ? $t('搜索已安装和仓库里的') : $t('搜索');
     if (tab === 'skills') window.hub.show($('#abq').value, () => dlg.open && page === 'ability' && tab === 'skills', loadAbility); else window.hub.hide();
     const f = $('#abfoot'); f.replaceChildren(); if (g.error) f.append(el('p', 'msg bad', g.error));
+    if (g.id === 'mcp') { const b = el('button', '', $t('添加工具服务')); b.onclick = guard(() => window.mcp.open('', loadAbility)); f.append(b); }
     if (g.folder) { const l = el('div', 'line'), c = el('code', 'note', window.pda.tilde(g.folder)); c.title = g.folder; l.append(c); if (desk) { const b = el('button', '', $t('在访达中显示')); b.onclick = () => desk.reveal(g.folder); l.append(b); } f.append(l); }
   }
   $('#abq').oninput = () => drawAbility();

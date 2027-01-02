@@ -59,14 +59,15 @@ assistants:
       事实和数字要有来源；没查到就说没查到。长稿保存成 Markdown 文件。
 
 # ---------- MCP ----------
-# 外部工具服务。助手的 tools 里写 "mcp:名字" 才会用上
+# 外部工具服务。在「设置 → 能力 → 工具服务」里可以直接添加。助手的 tools 里写 "mcp:名字" 才会用上
 mcp: {}
   # 例子（用的时候去掉上面的 {}）：
   # something:
   #   command: npx
   #   args: ["-y", "some-mcp-server"]
+  #   env: {API_KEY: "{key:something}"}      # {key:名字} 取钥匙串里的密钥，在「设置 → 密钥」里填
   # remote:
-  #   url: http://127.0.0.1:9000/mcp
+  #   url: http://127.0.0.1:9000/mcp         # 老式的 SSE 接口再加一行 sse: true
   # 已经在 Claude 桌面版里配过的，写同样的名字，直接沿用那边的启动方式：
   # 名字:
   #   import_from: claude_desktop
